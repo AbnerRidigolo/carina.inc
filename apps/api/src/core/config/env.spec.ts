@@ -1,11 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { brapiUrlAllowsToken, loadEnv } from "./env.js";
+import { brapiUrlAllowsToken, DEV_NOTIFICATIONS_KEY, loadEnv } from "./env.js";
 
 const min = {
   NODE_ENV: "test",
   DATABASE_URL: "postgres://carina_app:x@localhost:5432/carina",
   MIGRATION_DATABASE_URL: "postgres://carina_migrator:x@localhost:5432/carina",
   REDIS_URL: "redis://localhost:6379",
+};
+
+const KEY = Buffer.alloc(32, 7).toString("base64");
+const PROD_NOTIFY = { NOTIFY_MODE: "mock", NOTIFICATIONS_ENCRYPTION_KEY: KEY };
+const PROD = {
+  ...min,
+  ...PROD_NOTIFY,
+  NODE_ENV: "production",
+  LLM_MODE: "mock",
+  MARKET_MODE: "mock",
 };
 
 describe("loadEnv", () => {
@@ -52,8 +62,13 @@ describe("loadEnv", () => {
       /MARKET_MODE/,
     );
     expect(
-      loadEnv({ ...min, NODE_ENV: "production", LLM_MODE: "mock", MARKET_MODE: "live" })
-        .MARKET_MODE,
+      loadEnv({
+        ...min,
+        ...PROD_NOTIFY,
+        NODE_ENV: "production",
+        LLM_MODE: "mock",
+        MARKET_MODE: "live",
+      }).MARKET_MODE,
     ).toBe("live");
   });
 
@@ -195,7 +210,7 @@ describe("loadEnv", () => {
   });
 
   it("produção exige LLM_MODE explícito (sem default silencioso para mock)", () => {
-    const prod = { ...min, NODE_ENV: "production", MARKET_MODE: "mock" };
+    const prod = { ...min, ...PROD_NOTIFY, NODE_ENV: "production", MARKET_MODE: "mock" };
     expect(() => loadEnv(prod)).toThrow(/LLM_MODE/);
     expect(() => loadEnv({ ...prod, LLM_MODE: "" })).toThrow(/LLM_MODE/);
     expect(loadEnv({ ...prod, LLM_MODE: "mock" }).LLM_MODE).toBe("mock");
@@ -207,5 +222,85 @@ describe("loadEnv", () => {
 
   it("falha sem DATABASE_URL", () => {
     expect(() => loadEnv({ ...min, DATABASE_URL: undefined })).toThrow(/DATABASE_URL/);
+  });
+
+  describe("notificações", () => {
+    it("padrões fora de produção: mock, tick 10 s, redes privadas bloqueadas, chave de dev, SMTP 587", () => {
+      const env = loadEnv(min);
+      expect(env.NOTIFY_MODE).toBe("mock");
+      expect(env.NOTIFY_TICK_MS).toBe(10_000);
+      expect(env.NOTIFY_ALLOW_PRIVATE_NETWORKS).toBe(false);
+      expect(env.NOTIFICATIONS_ENCRYPTION_KEY).toBe(DEV_NOTIFICATIONS_KEY);
+      expect(Buffer.from(DEV_NOTIFICATIONS_KEY, "base64")).toHaveLength(32);
+      expect(env.SMTP_HOST).toBeUndefined();
+      expect(env.SMTP_PORT).toBe(587);
+      expect(env.SMTP_SECURE).toBe(false);
+      expect(env.SMTP_USER).toBeUndefined();
+      expect(env.SMTP_PASSWORD).toBeUndefined();
+      expect(env.SMTP_FROM).toBeUndefined();
+    });
+
+    it("produção sem NOTIFY_MODE → erro; com NOTIFY_MODE e chave → ok", () => {
+      expect(() => loadEnv({ ...PROD, NOTIFY_MODE: undefined })).toThrow(/NOTIFY_MODE/);
+      expect(() => loadEnv({ ...PROD, NOTIFY_MODE: "" })).toThrow(/NOTIFY_MODE/);
+      expect(loadEnv({ ...PROD, NOTIFY_MODE: "live" }).NOTIFY_MODE).toBe("live");
+      expect(loadEnv(PROD).NOTIFICATIONS_ENCRYPTION_KEY).toBe(KEY);
+    });
+
+    it("produção sem chave → erro", () => {
+      expect(() => loadEnv({ ...PROD, NOTIFICATIONS_ENCRYPTION_KEY: undefined })).toThrow(
+        /NOTIFICATIONS_ENCRYPTION_KEY/,
+      );
+      expect(() => loadEnv({ ...PROD, NOTIFICATIONS_ENCRYPTION_KEY: "" })).toThrow(
+        /NOTIFICATIONS_ENCRYPTION_KEY/,
+      );
+    });
+
+    it("chave que não decodifica para 32 bytes → erro (em qualquer ambiente)", () => {
+      const curta = Buffer.alloc(16, 1).toString("base64");
+      expect(() => loadEnv({ ...min, NOTIFICATIONS_ENCRYPTION_KEY: curta })).toThrow(
+        /NOTIFICATIONS_ENCRYPTION_KEY/,
+      );
+      expect(() => loadEnv({ ...min, NOTIFICATIONS_ENCRYPTION_KEY: "%%%" })).toThrow(
+        /NOTIFICATIONS_ENCRYPTION_KEY/,
+      );
+      expect(
+        loadEnv({ ...min, NOTIFICATIONS_ENCRYPTION_KEY: KEY }).NOTIFICATIONS_ENCRYPTION_KEY,
+      ).toBe(KEY);
+    });
+
+    it("NOTIFY_ALLOW_PRIVATE_NETWORKS: true fora de produção; em produção → erro", () => {
+      expect(
+        loadEnv({ ...min, NOTIFY_ALLOW_PRIVATE_NETWORKS: "true" }).NOTIFY_ALLOW_PRIVATE_NETWORKS,
+      ).toBe(true);
+      expect(() => loadEnv({ ...PROD, NOTIFY_ALLOW_PRIVATE_NETWORKS: "true" })).toThrow(
+        /NOTIFY_ALLOW_PRIVATE_NETWORKS/,
+      );
+      expect(loadEnv({ ...PROD, NOTIFY_ALLOW_PRIVATE_NETWORKS: "false" })).toMatchObject({
+        NOTIFY_ALLOW_PRIVATE_NETWORKS: false,
+      });
+      expect(() => loadEnv({ ...min, NOTIFY_ALLOW_PRIVATE_NETWORKS: "sim" })).toThrow(
+        /NOTIFY_ALLOW_PRIVATE_NETWORKS/,
+      );
+    });
+
+    it("NOTIFY_TICK_MS: mínimo 1000", () => {
+      expect(() => loadEnv({ ...min, NOTIFY_TICK_MS: "999" })).toThrow(/NOTIFY_TICK_MS/);
+      expect(loadEnv({ ...min, NOTIFY_TICK_MS: "1000" }).NOTIFY_TICK_MS).toBe(1000);
+    });
+
+    it("SMTP_HOST sem SMTP_FROM → erro; com SMTP_FROM → ok", () => {
+      expect(() => loadEnv({ ...min, SMTP_HOST: "smtp.x.com" })).toThrow(/SMTP_FROM/);
+      const env = loadEnv({
+        ...min,
+        SMTP_HOST: "smtp.x.com",
+        SMTP_FROM: "CARINA <no-reply@x.com>",
+        SMTP_PORT: "465",
+        SMTP_SECURE: "true",
+        SMTP_USER: "u",
+        SMTP_PASSWORD: "p",
+      });
+      expect(env).toMatchObject({ SMTP_PORT: 465, SMTP_SECURE: true, SMTP_USER: "u" });
+    });
   });
 });

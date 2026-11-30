@@ -16,6 +16,17 @@ export function brapiUrlAllowsToken(baseUrl: string, token: string | undefined):
   }
 }
 
+/** Chave de cifra de desenvolvimento (32 bytes, base64). Só vale fora de produção; nunca use em produção. */
+export const DEV_NOTIFICATIONS_KEY = Buffer.from(
+  "carina-dev-notifications-key-32b",
+  "utf8",
+).toString("base64");
+
+const boolString = (def: "true" | "false") =>
+  z
+    .preprocess(emptyToUndefined, z.enum(["true", "false"]).default(def))
+    .transform((v) => v === "true");
+
 export const EnvSchema = z
   .object({
     NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -125,6 +136,30 @@ export const EnvSchema = z
      * revogar a chave / tirar o escopo `chat` / suspender o tenant e o efeito num socket aberto.
      */
     API_KEY_REVALIDATE_TTL_MS: z.coerce.number().int().min(0).max(60_000).default(60_000),
+    /**
+     * Notificações ao tenant (webhook e e-mail). `mock` (padrão fora de produção) não abre
+     * conexão nenhuma; `live` envia de verdade. Com NODE_ENV=production é OBRIGATÓRIA.
+     */
+    NOTIFY_MODE: z.preprocess(emptyToUndefined, z.enum(["live", "mock"]).optional()),
+    /** Intervalo (ms) entre ciclos do job de entrega de notificações. Padrão 10 s; mínimo 1 s. */
+    NOTIFY_TICK_MS: z.coerce.number().int().min(1000).default(10_000),
+    /** Libera destinos de webhook em redes privadas/loopback (dev e testes). Recusado em produção. */
+    NOTIFY_ALLOW_PRIVATE_NETWORKS: boolString("false"),
+    /**
+     * Chave AES-256-GCM dos segredos de webhook: 32 bytes em base64. Obrigatória em produção; fora
+     * dela, sem valor, usa uma chave de desenvolvimento fixa.
+     */
+    NOTIFICATIONS_ENCRYPTION_KEY: optionalSecret,
+    SMTP_HOST: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+    SMTP_PORT: z.preprocess(
+      emptyToUndefined,
+      z.coerce.number().int().min(1).max(65_535).default(587),
+    ),
+    SMTP_SECURE: boolString("false"),
+    SMTP_USER: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+    SMTP_PASSWORD: optionalSecret,
+    /** Remetente dos e-mails. Obrigatório quando `SMTP_HOST` está definido. */
+    SMTP_FROM: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
   })
   .refine((e) => e.LLM_MODE !== "live" || e.OPENROUTER_API_KEY !== undefined, {
     path: ["OPENROUTER_API_KEY"],
@@ -142,8 +177,36 @@ export const EnvSchema = z
     path: ["MARKET_MODE"],
     message: "MARKET_MODE (live|mock) é obrigatória com NODE_ENV=production",
   })
+  .refine((e) => e.NODE_ENV !== "production" || e.NOTIFY_MODE !== undefined, {
+    path: ["NOTIFY_MODE"],
+    message: "NOTIFY_MODE (live|mock) é obrigatória com NODE_ENV=production",
+  })
+  .refine((e) => e.NODE_ENV !== "production" || e.NOTIFICATIONS_ENCRYPTION_KEY !== undefined, {
+    path: ["NOTIFICATIONS_ENCRYPTION_KEY"],
+    message: "NOTIFICATIONS_ENCRYPTION_KEY é obrigatória com NODE_ENV=production",
+  })
+  .refine(
+    (e) =>
+      e.NOTIFICATIONS_ENCRYPTION_KEY === undefined ||
+      (/^[A-Za-z0-9+/]+={0,2}$/.test(e.NOTIFICATIONS_ENCRYPTION_KEY) &&
+        Buffer.from(e.NOTIFICATIONS_ENCRYPTION_KEY, "base64").length === 32),
+    {
+      path: ["NOTIFICATIONS_ENCRYPTION_KEY"],
+      message: "NOTIFICATIONS_ENCRYPTION_KEY precisa ser base64 de exatamente 32 bytes",
+    },
+  )
+  .refine((e) => e.NODE_ENV !== "production" || !e.NOTIFY_ALLOW_PRIVATE_NETWORKS, {
+    path: ["NOTIFY_ALLOW_PRIVATE_NETWORKS"],
+    message: "NOTIFY_ALLOW_PRIVATE_NETWORKS=true não é permitido com NODE_ENV=production",
+  })
+  .refine((e) => e.SMTP_HOST === undefined || e.SMTP_FROM !== undefined, {
+    path: ["SMTP_FROM"],
+    message: "SMTP_FROM é obrigatório quando SMTP_HOST está definido",
+  })
   .transform((e) => ({
     ...e,
+    NOTIFY_MODE: e.NOTIFY_MODE ?? ("mock" as const),
+    NOTIFICATIONS_ENCRYPTION_KEY: e.NOTIFICATIONS_ENCRYPTION_KEY ?? DEV_NOTIFICATIONS_KEY,
     LLM_MODE: e.LLM_MODE ?? ("mock" as const),
     MARKET_MODE: e.MARKET_MODE ?? ("mock" as const),
   }));

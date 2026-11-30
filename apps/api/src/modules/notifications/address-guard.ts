@@ -1,0 +1,114 @@
+import { BlockList, isIP } from "node:net";
+import { DomainError, ValidationError } from "../../core/errors/domain-errors.js";
+
+/** Endereço de destino não público (SSRF): recusa definitiva, sem conexão. */
+export class BlockedAddressError extends DomainError {
+  readonly code = "blocked_address";
+  readonly status = 422;
+}
+
+export type LookupAll = (host: string) => Promise<{ address: string; family: number }[]>;
+
+/** Faixas que nunca são destino válido de webhook (privadas, loopback, link-local, reservadas, etc.). */
+const blocked = new BlockList();
+const V4: [string, number][] = [
+  ["0.0.0.0", 8],
+  ["10.0.0.0", 8],
+  ["100.64.0.0", 10],
+  ["127.0.0.0", 8],
+  ["169.254.0.0", 16],
+  ["172.16.0.0", 12],
+  ["192.0.0.0", 24],
+  ["192.0.2.0", 24],
+  ["192.168.0.0", 16],
+  ["198.18.0.0", 15],
+  ["198.51.100.0", 24],
+  ["203.0.113.0", 24],
+  ["224.0.0.0", 4],
+  ["240.0.0.0", 4],
+];
+for (const [net, prefix] of V4) blocked.addSubnet(net, prefix, "ipv4");
+const V6: [string, number][] = [
+  ["::", 128],
+  ["::1", 128],
+  ["64:ff9b::", 96],
+  ["100::", 64],
+  ["2001:db8::", 32],
+  ["fc00::", 7],
+  ["fe80::", 10],
+  ["ff00::", 8],
+];
+for (const [net, prefix] of V6) blocked.addSubnet(net, prefix, "ipv6");
+
+/** `::ffff:a.b.c.d` (ou a forma hexadecimal `::ffff:7f00:1`) → o IPv4 embutido; senão `null`. */
+function embeddedV4(ip: string): string | null {
+  const m = /^::ffff:(.+)$/i.exec(ip);
+  if (m === null) return null;
+  const rest = m[1] ?? "";
+  if (isIP(rest) === 4) return rest;
+  const hex = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(rest);
+  if (hex === null) return null;
+  const hi = parseInt(hex[1] ?? "0", 16);
+  const lo = parseInt(hex[2] ?? "0", 16);
+  return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+}
+
+/** `true` só para IP (v4 ou v6) público e roteável; qualquer outra coisa → `false`. */
+export function isPublicAddress(ip: string): boolean {
+  const family = isIP(ip);
+  if (family === 0) return false;
+  if (family === 4) return !blocked.check(ip, "ipv4");
+  const v4 = embeddedV4(ip);
+  if (v4 !== null) return !blocked.check(v4, "ipv4");
+  return !blocked.check(ip, "ipv6");
+}
+
+/** Valida a URL do webhook: `https:` (ou `http:` com `allowHttp`), sem usuário:senha. */
+export function checkWebhookUrl(url: string, opts: { allowHttp: boolean }): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new ValidationError("URL do webhook inválida");
+  }
+  const okProtocol =
+    parsed.protocol === "https:" || (opts.allowHttp && parsed.protocol === "http:");
+  if (!okProtocol) {
+    throw new ValidationError(
+      opts.allowHttp
+        ? "A URL do webhook precisa ser http ou https"
+        : "A URL do webhook precisa ser https",
+    );
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new ValidationError("A URL do webhook não pode conter usuário e senha");
+  }
+  return parsed;
+}
+
+const defaultLookup: LookupAll = async (host) => {
+  const { lookup } = await import("node:dns/promises");
+  return lookup(host, { all: true });
+};
+
+/**
+ * Resolve o host e exige que TODO endereço seja público (um só privado recusa). IP literal é
+ * checado direto, sem DNS. Devolve o endereço a fixar na conexão (anti-rebinding).
+ */
+export async function resolvePublic(
+  host: string,
+  opts: { allowPrivate: boolean; lookup?: LookupAll },
+): Promise<{ address: string; family: 4 | 6 }> {
+  const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
+  const literal = isIP(bare);
+  const addrs: { address: string; family: number }[] =
+    literal !== 0
+      ? [{ address: bare, family: literal }]
+      : await (opts.lookup ?? defaultLookup)(bare);
+  const first = addrs[0];
+  if (first === undefined) throw new BlockedAddressError("O host não resolve para nenhum endereço");
+  if (!opts.allowPrivate && !addrs.every((a) => isPublicAddress(a.address))) {
+    throw new BlockedAddressError("O host resolve para um endereço não público");
+  }
+  return { address: first.address, family: first.family === 6 ? 6 : 4 };
+}

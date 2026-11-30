@@ -149,7 +149,13 @@ describe("SyncWorker.handle", () => {
   it("outros tipos de evento: ACK sem tocar no lock", async () => {
     const { worker, acquire } = setup({});
     await expect(
-      worker.handle({ ...event(), type: "notification", kind: "info", text: "x" } as StreamEvent),
+      worker.handle({
+        ...event(),
+        type: "notification",
+        occurredAt: "2026-11-27T10:00:00.000Z",
+        kind: "action.executed",
+        data: { action: "create_alert" },
+      } as StreamEvent),
     ).resolves.toBeUndefined();
     expect(acquire).not.toHaveBeenCalled();
   });

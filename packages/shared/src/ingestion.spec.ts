@@ -100,7 +100,14 @@ describe("StreamEvent", () => {
     expect(ev({ type: "approval.executed", approvalId: "a", status: "failed" })).toBe(true);
     expect(ev({ type: "resume", approvalId: "a", threadId: "t", approved: true })).toBe(true);
     expect(ev({ type: "data.ingested", source: "api" })).toBe(true);
-    expect(ev({ type: "notification", kind: "info", text: "x" })).toBe(true);
+    expect(
+      ev({
+        type: "notification",
+        occurredAt: "2026-11-27T10:00:00.000Z",
+        kind: "action.executed",
+        data: { action: "create_alert" },
+      }),
+    ).toBe(true);
     expect(ev({ type: "import.requested", importJobId: "j" })).toBe(true);
     expect(
       ev({ type: "import.progress", importJobId: "j", stage: "parsing", processed: 1, total: 2 }),

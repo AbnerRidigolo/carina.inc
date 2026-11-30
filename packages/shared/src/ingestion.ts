@@ -2,6 +2,11 @@ import { z } from "zod";
 import { ImportFinishedStatusSchema, ImportProgressStageSchema } from "./imports.js";
 import { MoneySchema, QuantitySchema } from "./money.js";
 import { PortfolioAlertSchema } from "./monitor.js";
+import {
+  ActionExecutedDataSchema,
+  AopFinishedDataSchema,
+  MonitorAlertDataSchema,
+} from "./notifications.js";
 
 /**
  * Identificador do item no sistema do tenant (e do cliente final): 1 a 128 caracteres (pontos de
@@ -61,6 +66,12 @@ const streamBase = {
   clientId: z.string(),
 };
 
+const notificationBase = {
+  ...streamBase,
+  type: z.literal("notification"),
+  occurredAt: z.iso.datetime(),
+};
+
 export const StreamEventSchema = z.discriminatedUnion("type", [
   z.object({ ...streamBase, type: z.literal("approval.created"), approvalId: z.string() }),
   z.object({
@@ -77,12 +88,32 @@ export const StreamEventSchema = z.discriminatedUnion("type", [
     approved: z.boolean(),
   }),
   z.object({ ...streamBase, type: z.literal("data.ingested"), source: z.string() }),
-  z.object({
-    ...streamBase,
-    type: z.literal("notification"),
-    kind: z.string(),
-    text: z.string(),
-  }),
+  /**
+   * Notificação estruturada para o tenant (spec notificações §4.1). Uma `discriminatedUnion` aninhada
+   * por `kind`: cada variante carrega `type: "notification"`, então o discriminador externo (`type`)
+   * continua achando o ramo. `kind` e `data` ficam no nível do evento. `clientId` é o uuid interno,
+   * vazio só em `aop.finished` (o AOP é do tenant, como em `aop.run_requested`).
+   */
+  z.discriminatedUnion("kind", [
+    z.object({
+      ...notificationBase,
+      clientId: z.string().min(1),
+      kind: z.literal("monitor.alert"),
+      data: MonitorAlertDataSchema,
+    }),
+    z.object({
+      ...notificationBase,
+      clientId: z.literal(""),
+      kind: z.literal("aop.finished"),
+      data: AopFinishedDataSchema,
+    }),
+    z.object({
+      ...notificationBase,
+      clientId: z.string().min(1),
+      kind: z.literal("action.executed"),
+      data: ActionExecutedDataSchema,
+    }),
+  ]),
   z.object({ ...streamBase, type: z.literal("import.requested"), importJobId: z.string() }),
   z.object({
     ...streamBase,

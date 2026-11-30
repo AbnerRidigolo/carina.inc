@@ -22,6 +22,7 @@ import { ValidationError } from "../../src/core/errors/domain-errors.js";
 import type { Prisma } from "../../src/generated/prisma/client.js";
 import {
   NotificationsRepository,
+  type DeliveryResult,
   type NewDestination,
 } from "../../src/modules/notifications/notifications.repository.js";
 import { createSecretBox } from "../../src/modules/notifications/secret-box.js";
@@ -255,7 +256,7 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
       expect(await inTx(tenantA, (tx) => repo.lastTestAt(tx, bad))).toBeNull();
       expect(
         await inTx(tenantA, (tx) =>
-          repo.complete(tx, bad, { status: "sent", lastStatusCode: 200 }),
+          repo.complete(tx, bad, 1, { status: "sent", lastStatusCode: 200 }),
         ),
       ).toBe(false);
       expect(
@@ -602,6 +603,43 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
     expect(again).toMatchObject({ id: must(claimed).id, attempts: 2 });
   });
 
+  it("complete com posse vencida não sobrescreve a reivindicação seguinte (fencing por attempts)", async () => {
+    const t = randomUUID();
+    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif cerca', 'pro')`, [t]);
+    const hook = await create(t);
+    await enqueueOne(t, hook.id);
+    const now = new Date(Date.now() + 1_000);
+    // Worker A reivindica (attempts 1); a posse vence; worker B reivindica de novo (attempts 2).
+    const [byA] = await inTx(t, (tx) => repo.claimDue(tx, now, 20, 120_000));
+    expect(byA?.attempts).toBe(1);
+    const later = new Date(now.getTime() + 120_001);
+    const [byB] = await inTx(t, (tx) => repo.claimDue(tx, later, 20, 120_000));
+    expect(byB).toMatchObject({ id: must(byA).id, attempts: 2 });
+
+    // A termina atrasado: nada muda, e a posse de B continua intacta.
+    expect(
+      await inTx(t, (tx) =>
+        repo.complete(tx, must(byA).id, 1, { status: "failed", lastError: "timeout" }),
+      ),
+    ).toBe(false);
+    const [row] = await asOwner<{ status: string; attempts: number; next_attempt_at: Date }>(
+      t,
+      "SELECT status, attempts, next_attempt_at FROM notification_delivery WHERE id = $1",
+      [must(byA).id],
+    );
+    expect(row).toMatchObject({ status: "pending", attempts: 2 });
+    expect(row?.next_attempt_at.toISOString()).toBe(
+      new Date(later.getTime() + 120_000).toISOString(),
+    );
+
+    // B conclui com a própria tentativa.
+    expect(
+      await inTx(t, (tx) =>
+        repo.complete(tx, must(byA).id, 2, { status: "sent", lastStatusCode: 200 }),
+      ),
+    ).toBe(true);
+  });
+
   it("complete grava sent, pending com nova espera e failed com código", async () => {
     const t = randomUUID();
     await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif fim', 'pro')`, [t]);
@@ -613,11 +651,11 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
 
     const next = new Date(now.getTime() + 60_000);
     expect(
-      await inTx(t, (tx) => repo.complete(tx, must(a), { status: "sent", lastStatusCode: 204 })),
+      await inTx(t, (tx) => repo.complete(tx, must(a), 1, { status: "sent", lastStatusCode: 204 })),
     ).toBe(true);
     expect(
       await inTx(t, (tx) =>
-        repo.complete(tx, must(b), {
+        repo.complete(tx, must(b), 1, {
           status: "pending",
           nextAttemptAt: next,
           lastError: "http_5xx",
@@ -627,12 +665,18 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
     ).toBe(true);
     expect(
       await inTx(t, (tx) =>
-        repo.complete(tx, must(c), { status: "failed", lastError: "blocked_address" }),
+        repo.complete(tx, must(c), 1, { status: "failed", lastError: "blocked_address" }),
       ),
     ).toBe(true);
+    // `failed` sem código não compila (união discriminada).
+    // @ts-expect-error -- `lastError` é obrigatório em `failed`
+    const semCodigo: DeliveryResult = { status: "failed" };
+    expect(semCodigo.status).toBe("failed");
     // Entrega já concluída não muda de novo.
     expect(
-      await inTx(t, (tx) => repo.complete(tx, must(a), { status: "failed", lastError: "timeout" })),
+      await inTx(t, (tx) =>
+        repo.complete(tx, must(a), 1, { status: "failed", lastError: "timeout" }),
+      ),
     ).toBe(false);
 
     const byId = new Map(
@@ -753,38 +797,83 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
     expect(await inTx(t, (tx) => repo.expireStale(tx, now))).toBe(0);
   });
 
-  it("purgeOld apaga > 30 dias", async () => {
+  it("purgeOld apaga > 30 dias em todos os tenants, inclusive suspensos e sem pendente", async () => {
+    const day = 86_400_000;
+    const now = new Date();
+    const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
+
+    // Tenant só com uma entrega enviada de 31 dias: o job nunca o visita por dueTenantIds.
+    const sentOnly = randomUUID();
+    await migratorSql(
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif purga enviada', 'pro')`,
+      [sentOnly],
+    );
+    const hookS = await create(sentOnly);
+    const oldSent = randomUUID();
+    await enqueueOne(sentOnly, hookS.id, oldSent);
+    await asOwner(
+      sentOnly,
+      `UPDATE notification_delivery SET created_at = $2, status = 'sent', sent_at = $2
+        WHERE event_id = $1`,
+      [oldSent, ago(31 * day)],
+    );
+
+    // Tenant suspenso com entrega de 31 dias (gravada como dono).
+    const suspended = randomUUID();
+    await migratorSql(
+      `INSERT INTO tenant (id, name, plan, suspended_at) VALUES ($1, 'Notif purga susp', 'pro', now())`,
+      [suspended],
+    );
+    const [destX] = await asOwner<{ id: string }>(
+      suspended,
+      `INSERT INTO notification_destination (tenant_id, kind, name, emails, events)
+       VALUES ($1, 'email', 's', ARRAY['x@example.com'], ARRAY['aop.finished']) RETURNING id::text`,
+      [suspended],
+    );
+    const oldSuspended = randomUUID();
+    await asOwner(
+      suspended,
+      `INSERT INTO notification_delivery (tenant_id, destination_id, event_id, event_type, payload,
+                                          created_at)
+       VALUES ($1, $2, $3, 'aop.finished', '{}', $4)`,
+      [suspended, must(destX).id, oldSuspended, ago(31 * day)],
+    );
+
+    // Tenant comum: uma de 31 dias (falha) e uma de 29 dias (fica).
     const t = randomUUID();
     await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif purga', 'pro')`, [t]);
     const hook = await create(t);
     const [old, recent] = [randomUUID(), randomUUID()];
     await enqueueOne(t, hook.id, old);
     await enqueueOne(t, hook.id, recent);
-    const now = new Date();
-    const ago = (ms: number) => new Date(now.getTime() - ms).toISOString();
     await asOwner(
       t,
       `UPDATE notification_delivery SET created_at = $2, status = 'failed', last_error = 'expired'
         WHERE event_id = $1`,
-      [old, ago(30 * 86_400_000 + 1_000)],
+      [old, ago(31 * day)],
     );
     await asOwner(t, "UPDATE notification_delivery SET created_at = $2 WHERE event_id = $1", [
       recent,
-      ago(29 * 86_400_000),
-    ]);
-    // Entrega velha de outro tenant não é tocada.
-    const hookB = await create(tenantB);
-    const oldB = randomUUID();
-    await enqueueOne(tenantB, hookB.id, oldB);
-    await asOwner(tenantB, "UPDATE notification_delivery SET created_at = $2 WHERE event_id = $1", [
-      oldB,
-      ago(40 * 86_400_000),
+      ago(29 * day),
     ]);
 
-    expect(await inTx(t, (tx) => repo.purgeOld(tx, now))).toBe(1);
+    // Fora de contexto de tenant, como o job.
+    expect(await repo.purgeOld(now)).toBeGreaterThanOrEqual(3);
+    expect(await countOf("notification_delivery", sentOnly, "event_id = $1", [oldSent])).toBe(0);
+    expect(await countOf("notification_delivery", suspended, "event_id = $1", [oldSuspended])).toBe(
+      0,
+    );
     expect(await countOf("notification_delivery", t, "event_id = $1", [old])).toBe(0);
     expect(await countOf("notification_delivery", t, "event_id = $1", [recent])).toBe(1);
-    expect(await countOf("notification_delivery", tenantB, "event_id = $1", [oldB])).toBe(1);
+    expect(await repo.purgeOld(now)).toBe(0);
+
+    // Endurecimento da função.
+    const [fn] = await migratorSql<{ secdef: boolean; owner: string; public_exec: boolean }>(
+      `SELECT p.prosecdef AS secdef, pg_get_userbyid(p.proowner) AS owner,
+              has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec
+         FROM pg_proc p WHERE p.proname = 'notification_purge_old'`,
+    );
+    expect(fn).toEqual({ secdef: true, owner: "carina_migrator", public_exec: false });
   });
 
   it("remover destino apaga entregas", async () => {

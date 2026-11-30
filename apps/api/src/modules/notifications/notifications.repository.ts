@@ -12,9 +12,10 @@
  * - `enqueue`: `ON CONFLICT (destination_id, event_id) DO NOTHING` (reentrega do stream não duplica);
  * - `claimDue`: `FOR UPDATE SKIP LOCKED` nas pendentes vencidas, `attempts + 1` e posse até
  *   `now + leaseMs` (se o worker morrer, outra volta reivindica depois da posse);
- * - `complete`: só muda entrega ainda `pending` (a já concluída não volta);
- * - `dueTenantIds`: único ponto sem tenant fixado, via `notification_due_tenant_ids()` (SECURITY
- *   DEFINER), que devolve só ids.
+ * - `complete`: só muda entrega ainda `pending` E com o `attempts` da reivindicação de quem chama
+ *   (fencing: um worker cuja posse venceu e foi reivindicada por outro não sobrescreve nada);
+ * - `dueTenantIds` e `purgeOld`: únicos pontos sem tenant fixado, via funções SECURITY DEFINER
+ *   (`notification_due_tenant_ids()` devolve só ids; `notification_purge_old()` só a contagem).
  */
 import type {
   DeliveryErrorCode,
@@ -79,13 +80,17 @@ export interface ClaimedDelivery {
   enabled: boolean;
 }
 
-export interface DeliveryResult {
-  status: "sent" | "pending" | "failed";
-  /** só em `pending`: quando tentar de novo (sem ele, fica o fim da posse) */
-  nextAttemptAt?: Date;
-  lastError?: DeliveryErrorCode;
-  lastStatusCode?: number;
-}
+/** Resultado de uma tentativa; `failed` exige o código (o banco também: CHECK de 0012). */
+export type DeliveryResult =
+  | { status: "sent"; lastStatusCode?: number }
+  | {
+      status: "pending";
+      /** quando tentar de novo (sem ele, fica o fim da posse) */
+      nextAttemptAt?: Date;
+      lastError?: DeliveryErrorCode;
+      lastStatusCode?: number;
+    }
+  | { status: "failed"; lastError: DeliveryErrorCode; lastStatusCode?: number };
 
 export interface DeliveryQuery {
   destinationId?: string;
@@ -356,20 +361,23 @@ export class NotificationsRepository {
 
   /**
    * Grava o resultado de uma tentativa. `sent` marca `sent_at`; `pending` reagenda para
-   * `nextAttemptAt`; `failed` exige `lastError` (CHECK do banco). Só muda entrega ainda `pending`:
-   * devolve `false` se não havia (já concluída, de outro tenant ou id malformado).
+   * `nextAttemptAt`; `failed` exige `lastError`. `attempts` é o valor devolvido por `claimDue` para
+   * esta posse: só muda entrega ainda `pending` com esse mesmo `attempts`, então quem perdeu a posse
+   * (venceu e outro reivindicou, incrementando `attempts`) não sobrescreve nada. Devolve `false` se
+   * nada mudou (posse perdida, já concluída, de outro tenant ou id malformado).
    */
-  async complete(tx: Tx, id: string, result: DeliveryResult): Promise<boolean> {
+  async complete(tx: Tx, id: string, attempts: number, result: DeliveryResult): Promise<boolean> {
     if (!UUID_RE.test(id)) return false;
-    const next = result.nextAttemptAt?.toISOString() ?? null;
+    const next = result.status === "pending" ? (result.nextAttemptAt?.toISOString() ?? null) : null;
+    const lastError = result.status === "sent" ? null : (result.lastError ?? null);
     const n = await tx.$executeRaw`
       UPDATE notification_delivery
          SET status = ${result.status},
              next_attempt_at = COALESCE(${next}::timestamptz, next_attempt_at),
-             last_error = ${result.lastError ?? null},
+             last_error = ${lastError},
              last_status_code = ${result.lastStatusCode ?? null}::int,
              sent_at = CASE WHEN ${result.status}::text = 'sent' THEN now() END
-       WHERE id = ${id}::uuid AND status = 'pending'`;
+       WHERE id = ${id}::uuid AND status = 'pending' AND attempts = ${attempts}::int`;
     return n > 0;
   }
 
@@ -381,11 +389,13 @@ export class NotificationsRepository {
        WHERE status = 'pending' AND created_at < ${before}::timestamptz`;
   }
 
-  /** Apaga as entregas criadas há mais de 30 dias (em `now`). Devolve quantas. */
-  async purgeOld(tx: Tx, now: Date): Promise<number> {
-    const before = new Date(now.getTime() - DELIVERY_RETENTION_MS).toISOString();
-    return tx.$executeRaw`
-      DELETE FROM notification_delivery WHERE created_at < ${before}::timestamptz`;
+  /**
+   * Apaga as entregas criadas há mais de 30 dias (em `now`) de TODOS os tenants, inclusive
+   * suspensos e os sem pendente (que `dueTenantIds` não lista). Chamado fora de contexto de tenant,
+   * via `notification_purge_old()`. Devolve quantas.
+   */
+  purgeOld(now: Date): Promise<number> {
+    return this.db.notificationPurgeOld(new Date(now.getTime() - DELIVERY_RETENTION_MS));
   }
 
   /**

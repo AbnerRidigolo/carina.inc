@@ -157,6 +157,17 @@ export class TenantPrismaService {
   }
 
   /**
+   * Apaga as entregas de notificação criadas antes de `cutoff` em TODOS os tenants (inclusive
+   * suspensos) via `notification_purge_old()` (SECURITY DEFINER, migrations/0012). Roda como
+   * carina_app sem contexto de tenant; devolve só a contagem.
+   */
+  async notificationPurgeOld(cutoff: Date): Promise<number> {
+    const rows = await this.base.$queryRaw<{ n: number }[]>`
+      SELECT notification_purge_old(${cutoff.toISOString()}::timestamptz)::int AS n`;
+    return rows[0]?.n ?? 0;
+  }
+
+  /**
    * Transação interativa com o contexto atual fixado antes de `fn`. O contexto é lido na chamada
    * (corpo síncrono do método async); `withClient` dentro de `fn` não muda o `tx`. Todo o
    * trabalho de `fn` usa a mesma conexão e o mesmo contexto.

@@ -28,6 +28,11 @@
 --   carina_migrator que devolve só ids de tenants não suspensos com entrega pending vencida, e uma
 --   política de SELECT que vale só quando current_user é carina_migrator e a sessão NÃO é. pg_temp
 --   por último no search_path e tabelas qualificadas com public. tenant não tem FORCE (0002).
+-- * notification_purge_old(cutoff): o expurgo de 30 dias vale para TODOS os tenants, inclusive os
+--   suspensos e os que não têm pendente vencida (que o job nunca visita por
+--   notification_due_tenant_ids). Mesmo endurecimento: SECURITY DEFINER do carina_migrator, política
+--   de DELETE só para o migrator dentro da função (a de SELECT acima cobre o WHERE), devolve só a
+--   contagem.
 
 CREATE TABLE "notification_destination" (
     "id" UUID NOT NULL DEFAULT gen_random_uuid(),
@@ -180,3 +185,21 @@ $$;
 ALTER FUNCTION notification_due_tenant_ids() OWNER TO carina_migrator;
 REVOKE ALL ON FUNCTION notification_due_tenant_ids() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION notification_due_tenant_ids() TO carina_app;
+
+-- ─── Expurgo global (> 30 dias, calculado pela aplicação) ───────────────────
+CREATE POLICY notification_purge ON notification_delivery FOR DELETE TO carina_migrator
+  USING (current_user = 'carina_migrator' AND session_user <> 'carina_migrator');
+
+CREATE FUNCTION notification_purge_old(cutoff timestamptz)
+  RETURNS bigint
+  LANGUAGE sql VOLATILE SECURITY DEFINER
+  SET search_path = public, pg_temp
+AS $$
+  WITH gone AS (
+    DELETE FROM public.notification_delivery WHERE created_at < cutoff RETURNING 1
+  )
+  SELECT count(*) FROM gone
+$$;
+ALTER FUNCTION notification_purge_old(timestamptz) OWNER TO carina_migrator;
+REVOKE ALL ON FUNCTION notification_purge_old(timestamptz) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION notification_purge_old(timestamptz) TO carina_app;

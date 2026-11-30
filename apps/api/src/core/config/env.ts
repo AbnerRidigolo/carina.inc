@@ -142,7 +142,10 @@ export const EnvSchema = z
      */
     NOTIFY_MODE: z.preprocess(emptyToUndefined, z.enum(["live", "mock"]).optional()),
     /** Intervalo (ms) entre ciclos do job de entrega de notificações. Padrão 10 s; mínimo 1 s. */
-    NOTIFY_TICK_MS: z.coerce.number().int().min(1000).default(10_000),
+    NOTIFY_TICK_MS: z.preprocess(
+      emptyToUndefined,
+      z.coerce.number().int().min(1000).default(10_000),
+    ),
     /** Libera destinos de webhook em redes privadas/loopback (dev e testes). Recusado em produção. */
     NOTIFY_ALLOW_PRIVATE_NETWORKS: boolString("false"),
     /**

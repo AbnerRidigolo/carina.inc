@@ -13,7 +13,8 @@ export interface SecretBox {
 /** AES-256-GCM. Formato selado: `v1.<iv>.<tag>.<texto cifrado>`, tudo em base64url. */
 export function createSecretBox(keyBase64: string): SecretBox {
   const key = Buffer.from(keyBase64, "base64");
-  if (key.length !== 32) throw new Error("A chave de cifra precisa ter 32 bytes (base64)");
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(keyBase64) || key.length !== 32)
+    throw new Error("A chave de cifra precisa ter 32 bytes (base64)");
   return {
     seal(plain) {
       const iv = randomBytes(12);
@@ -29,8 +30,13 @@ export function createSecretBox(keyBase64: string): SecretBox {
       if (parts.length !== 4 || version !== "v1" || !iv || !tag || ct === undefined) {
         throw new Error("Segredo selado em formato inválido");
       }
-      const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(iv, "base64url"));
-      decipher.setAuthTag(Buffer.from(tag, "base64url"));
+      const ivBytes = Buffer.from(iv, "base64url");
+      const tagBytes = Buffer.from(tag, "base64url");
+      if (ivBytes.length !== 12 || tagBytes.length !== 16) {
+        throw new Error("Segredo selado em formato inválido");
+      }
+      const decipher = createDecipheriv("aes-256-gcm", key, ivBytes, { authTagLength: 16 });
+      decipher.setAuthTag(tagBytes);
       return Buffer.concat([
         decipher.update(Buffer.from(ct, "base64url")),
         decipher.final(),

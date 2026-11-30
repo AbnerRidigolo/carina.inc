@@ -11,6 +11,7 @@ export type LookupAll = (host: string) => Promise<{ address: string; family: num
 
 /** Faixas que nunca são destino válido de webhook (privadas, loopback, link-local, reservadas, etc.). */
 const blocked = new BlockList();
+const blocked6 = new BlockList();
 const V4: [string, number][] = [
   ["0.0.0.0", 8],
   ["10.0.0.0", 8],
@@ -28,17 +29,18 @@ const V4: [string, number][] = [
   ["240.0.0.0", 4],
 ];
 for (const [net, prefix] of V4) blocked.addSubnet(net, prefix, "ipv4");
+// IPv6: só 2000::/3 é candidato a público; bloqueamos o complemento (::/3, 4000::/2, 8000::/1,
+// o que cobre ::/96, ::ffff:0:0/96, 64:ff9b::/96, 100::/64, fc00::/7, fe80::/10, fec0::/10, ff00::/8)
+// e, dentro de 2000::/3, os blocos especiais: 2001::/23 (Teredo etc.), 2001:db8::/32 e 2002::/16 (6to4).
 const V6: [string, number][] = [
-  ["::", 128],
-  ["::1", 128],
-  ["64:ff9b::", 96],
-  ["100::", 64],
+  ["::", 3],
+  ["4000::", 2],
+  ["8000::", 1],
+  ["2001::", 23],
   ["2001:db8::", 32],
-  ["fc00::", 7],
-  ["fe80::", 10],
-  ["ff00::", 8],
+  ["2002::", 16],
 ];
-for (const [net, prefix] of V6) blocked.addSubnet(net, prefix, "ipv6");
+for (const [net, prefix] of V6) blocked6.addSubnet(net, prefix, "ipv6");
 
 /** `::ffff:a.b.c.d` (ou a forma hexadecimal `::ffff:7f00:1`) → o IPv4 embutido; senão `null`. */
 function embeddedV4(ip: string): string | null {
@@ -60,7 +62,7 @@ export function isPublicAddress(ip: string): boolean {
   if (family === 4) return !blocked.check(ip, "ipv4");
   const v4 = embeddedV4(ip);
   if (v4 !== null) return !blocked.check(v4, "ipv4");
-  return !blocked.check(ip, "ipv6");
+  return !blocked6.check(ip, "ipv6");
 }
 
 /** Valida a URL do webhook: `https:` (ou `http:` com `allowHttp`), sem usuário:senha. */

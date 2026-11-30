@@ -26,6 +26,24 @@ describe("createSecretBox", () => {
     expect(() => box.open([v, iv, tag, bytes.toString("base64url")].join("."))).toThrow();
   });
 
+  it("tag truncada ou IV de tamanho errado → lança", () => {
+    const box = createSecretBox(key);
+    const [v, iv, tag, ct] = box.seal("whsec_abc").split(".");
+    const cut = (b64: string | undefined, n: number) =>
+      Buffer.from(b64 ?? "", "base64url")
+        .subarray(0, n)
+        .toString("base64url");
+    for (const n of [12, 8, 4]) {
+      expect(() => box.open([v, iv, cut(tag, n), ct].join("."))).toThrow();
+    }
+    expect(() => box.open([v, cut(iv, 8), tag, ct].join("."))).toThrow();
+  });
+
+  it("chave que não é base64 estrito → lança", () => {
+    expect(() => createSecretBox("%".repeat(44))).toThrow();
+    expect(() => createSecretBox(`${key}!`)).toThrow();
+  });
+
   it("chave de outra instância não abre", () => {
     const sealed = createSecretBox(key).seal("x");
     expect(() => createSecretBox(randomBytes(32).toString("base64")).open(sealed)).toThrow();

@@ -287,6 +287,7 @@ describe("loadEnv", () => {
     it("NOTIFY_TICK_MS: mínimo 1000", () => {
       expect(() => loadEnv({ ...min, NOTIFY_TICK_MS: "999" })).toThrow(/NOTIFY_TICK_MS/);
       expect(loadEnv({ ...min, NOTIFY_TICK_MS: "1000" }).NOTIFY_TICK_MS).toBe(1000);
+      expect(loadEnv({ ...min, NOTIFY_TICK_MS: "" }).NOTIFY_TICK_MS).toBe(10_000);
     });
 
     it("SMTP_HOST sem SMTP_FROM → erro; com SMTP_FROM → ok", () => {

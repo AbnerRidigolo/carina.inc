@@ -37,18 +37,17 @@ export const NotificationEventDataSchema = z.discriminatedUnion("kind", [
 export type NotificationEventData = z.infer<typeof NotificationEventDataSchema>;
 
 /** Payload entregue, igual nos dois canais. Sem `tenantId`; `clientExternalId` no lugar do uuid. */
-export const NotificationPayloadSchema = z.object({
+const payloadBase = {
   eventId: z.uuid(),
-  type: NotificationDeliveryTypeSchema,
   occurredAt: z.iso.datetime(),
   clientExternalId: z.string().nullable(),
-  data: z.union([
-    MonitorAlertDataSchema,
-    AopFinishedDataSchema,
-    ActionExecutedDataSchema,
-    z.object({}),
-  ]),
-});
+};
+export const NotificationPayloadSchema = z.discriminatedUnion("type", [
+  z.object({ ...payloadBase, type: z.literal("monitor.alert"), data: MonitorAlertDataSchema }),
+  z.object({ ...payloadBase, type: z.literal("aop.finished"), data: AopFinishedDataSchema }),
+  z.object({ ...payloadBase, type: z.literal("action.executed"), data: ActionExecutedDataSchema }),
+  z.object({ ...payloadBase, type: z.literal("ping"), data: z.strictObject({}) }),
+]);
 export type NotificationPayload = z.infer<typeof NotificationPayloadSchema>;
 
 const nameField = z.string().min(1).max(120);

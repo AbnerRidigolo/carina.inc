@@ -6,6 +6,7 @@ import {
   DestinationSchema,
   NotificationDeliveryTypeSchema,
   NotificationEventDataSchema,
+  NotificationPayloadSchema,
 } from "./notifications.js";
 
 const base = {
@@ -190,5 +191,39 @@ describe("DestinationSchema", () => {
       secret: "whsec_x",
     });
     expect(r.success && "secret" in r.data).toBe(false);
+  });
+});
+
+describe("NotificationPayloadSchema", () => {
+  const pb = {
+    eventId: "3f2b8c1e-5d4a-4b7e-9c1a-2e6f8a0b1c3d",
+    occurredAt: "2026-11-27T10:00:00.000Z",
+    clientExternalId: "ext-1",
+  };
+  const p = (e: Record<string, unknown>) => NotificationPayloadSchema.safeParse({ ...pb, ...e });
+
+  it("aceita os quatro tipos com o data certo", () => {
+    expect(p({ type: "monitor.alert", data: { alert } }).success).toBe(true);
+    expect(p({ type: "aop.finished", data: aop }).success).toBe(true);
+    expect(p({ type: "action.executed", data: { action: "create_alert" } }).success).toBe(true);
+    expect(p({ type: "ping", data: {} }).success).toBe(true);
+  });
+
+  it("recusa data inválido ou de outro tipo", () => {
+    expect(p({ type: "monitor.alert", data: { alert: "lixo" } }).success).toBe(false);
+    expect(p({ type: "aop.finished", data: {} }).success).toBe(false);
+    expect(p({ type: "action.executed", data: aop }).success).toBe(false);
+    expect(p({ type: "ping", data: { x: 1 } }).success).toBe(false);
+  });
+
+  it("aceita clientExternalId nulo ou string", () => {
+    expect(p({ type: "ping", data: {}, clientExternalId: null }).success).toBe(true);
+    expect(p({ type: "ping", data: {}, clientExternalId: "x" }).success).toBe(true);
+    expect(p({ type: "ping", data: {}, clientExternalId: 1 }).success).toBe(false);
+  });
+
+  it("não devolve tenantId", () => {
+    const r = p({ type: "ping", data: {}, tenantId: "ten1" });
+    expect(r.success && "tenantId" in r.data).toBe(false);
   });
 });

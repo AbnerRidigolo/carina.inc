@@ -182,6 +182,46 @@ describe("StreamsService", () => {
     expect(seen[0]).toEqual(good);
   });
 
+  it("startId '0' (padrão): grupo novo processa as entradas antigas", async () => {
+    const old = ev();
+    await svc.publish("notifications", old);
+    const seen: StreamEvent[] = [];
+    const c = run("notifications", async (e) => {
+      seen.push(e);
+    });
+    await until(() => seen.length === 1);
+    await c.stop();
+    expect(seen).toEqual([old]);
+  });
+
+  it("startId '$': grupo novo não reprocessa entradas antigas, só as publicadas depois", async () => {
+    await svc.publish("notifications", ev());
+    const seen: StreamEvent[] = [];
+    const ac = new AbortController();
+    const done = svc.consume({
+      stream: "notifications",
+      group: "g-novo",
+      consumer: "c1",
+      startId: "$",
+      handler: async (e) => {
+        seen.push(e);
+      },
+      signal: ac.signal,
+    });
+    // espera o grupo existir antes de publicar a nova
+    await until(async () => {
+      const groups = (await redis.xinfo("GROUPS", "notifications")) as unknown[][];
+      return groups.some((g) => g.includes("g-novo"));
+    });
+    const fresh = ev();
+    await svc.publish("notifications", fresh);
+    await until(() => seen.length >= 1);
+    await new Promise((r) => setTimeout(r, 300));
+    ac.abort();
+    await done;
+    expect(seen).toEqual([fresh]);
+  });
+
   it("consume para prontamente com o abort", async () => {
     const slow = new StreamsService(redis, { blockMs: 5000, logger: silent });
     const ac = new AbortController();

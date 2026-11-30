@@ -16,8 +16,9 @@
  *   5. regra `detectMove` (só cotação do mesmo dia de São Paulo e com idade até
  *      `MARKET_QUOTE_MAX_AGE_MS`: nada de alerta "de hoje" com o fechamento de ontem); cada alerta numa transação própria (`insertIfNew`, idempotente por
  *      cliente, ativo, dia de São Paulo e sentido): um insert que falha é logado (só ids) e os
- *      demais seguem; o que entrou é publicado como `monitor.alert` em `inbox.events` DEPOIS do
- *      COMMIT, em melhor esforço.
+ *      demais seguem; o que entrou é publicado como `monitor.alert` em `inbox.events` e como
+ *      `notification` (`kind: "monitor.alert"`) em `notifications` DEPOIS do COMMIT, em melhor
+ *      esforço.
  *
  * Como a ImportCleanupJob: relógio pelo CLOCK; `setInterval` unref só com WORKERS_ENABLED !==
  * "false", parado em `onModuleDestroy`/`beforeApplicationShutdown` esperando o ciclo em andamento;
@@ -356,7 +357,11 @@ export class MonitorJob
     return inserted;
   }
 
-  /** `monitor.alert` em `inbox.events`, depois do COMMIT, em melhor esforço. */
+  /**
+   * `monitor.alert` em `inbox.events` (chat do tenant) e o `notification` de `kind: "monitor.alert"`
+   * em `notifications` (webhook/e-mail do tenant), depois do COMMIT, em melhor esforço: cada
+   * publicação é independente e a falha de uma só é logada.
+   */
   private async publish(tenantId: string, clientId: string, alert: PortfolioAlert): Promise<void> {
     try {
       await this.streams.publish("inbox.events", {
@@ -369,6 +374,24 @@ export class MonitorJob
     } catch (err) {
       this.logger.error({
         msg: "Falha ao publicar monitor.alert",
+        ...errorFields(err),
+        tenantId,
+        clientId,
+      });
+    }
+    try {
+      await this.streams.publish("notifications", {
+        eventId: randomUUID(),
+        type: "notification",
+        tenantId,
+        clientId,
+        occurredAt: new Date(this.clock()).toISOString(),
+        kind: "monitor.alert",
+        data: { alert },
+      });
+    } catch (err) {
+      this.logger.error({
+        msg: "Falha ao publicar a notificação do alerta",
         ...errorFields(err),
         tenantId,
         clientId,

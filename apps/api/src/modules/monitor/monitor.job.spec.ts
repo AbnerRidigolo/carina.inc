@@ -424,7 +424,8 @@ describe("MonitorJob.runOnce", () => {
       },
       expect.objectContaining({ clientId: C2, assetCode: "PETR4" }),
     ]);
-    expect(s.publish).toHaveBeenCalledTimes(2);
+    // cada alerta vai para a inbox e para as notificações do tenant
+    expect(s.publish).toHaveBeenCalledTimes(4);
     expect(s.published.every((p) => !p.inTx)).toBe(true);
     expect(s.publish.mock.calls[0]).toEqual([
       "inbox.events",
@@ -435,6 +436,36 @@ describe("MonitorJob.runOnce", () => {
         alert: expect.objectContaining({ assetCode: "PETR4", direction: "down" }),
       }),
     ]);
+    const alert = (s.publish.mock.calls[0]?.[1] as { alert: unknown }).alert;
+    expect(s.publish.mock.calls[1]).toEqual([
+      "notifications",
+      {
+        eventId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        type: "notification",
+        tenantId: T1,
+        clientId: C1,
+        occurredAt: new Date(OPEN).toISOString(),
+        kind: "monitor.alert",
+        data: { alert },
+      },
+    ]);
+    expect(s.publish.mock.calls.map(([stream]) => stream)).toEqual([
+      "inbox.events",
+      "notifications",
+      "inbox.events",
+      "notifications",
+    ]);
+  });
+
+  it("falha ao publicar na inbox não impede a notificação (e vice-versa)", async () => {
+    const s = setup({ moves: { ITUB4: "6" } });
+    s.publish.mockRejectedValueOnce(new Error("redis fora"));
+    expect(await s.job.runOnce()).toMatchObject({ alerts: 1 });
+    expect(s.publish.mock.calls.map(([stream]) => stream)).toEqual([
+      "inbox.events",
+      "notifications",
+    ]);
+    expect(s.logger.error).toHaveBeenCalledTimes(1);
   });
 
   it("cotação do pregão anterior ou velha demais não vira alerta de hoje", async () => {

@@ -26,6 +26,7 @@ import { ImportCleanupJob } from "../../src/modules/imports/import-cleanup.job.j
 import { ImportWorker } from "../../src/modules/imports/import.worker.js";
 import { ReconciliationJob } from "../../src/modules/inbox/reconciliation.job.js";
 import { MonitorJob } from "../../src/modules/monitor/monitor.job.js";
+import { NotificationJob } from "../../src/modules/notifications/notification.job.js";
 import { ResumeWorker } from "../../src/modules/orchestrator/resume.worker.js";
 import { WorkerModule } from "../../src/worker.module.js";
 import { appUrl, migratorUrl, redisDbUrl } from "../setup/db.js";
@@ -96,10 +97,17 @@ describe("grafo de módulos de produção", () => {
     expect(ref.get(ImportCleanupJob).running).toBe(true);
     expect(ref.get(MonitorJob).running).toBe(true);
     expect(ref.get(AopJob).running).toBe(true);
+    expect(ref.get(NotificationJob).running).toBe(true);
     expect(ref.get(InboxBroadcast)).toBeInstanceOf(InboxBroadcast);
     expect(ref.get(ChatGateway)).toBeInstanceOf(ChatGateway);
     expect(ref.get(HealthController)).toBeInstanceOf(HealthController);
-    expect(groups.sort()).toEqual(["jobs:aops", "jobs:imports", "jobs:resumers", "jobs:sync"]);
+    expect(groups.sort()).toEqual([
+      "jobs:aops",
+      "jobs:imports",
+      "jobs:resumers",
+      "jobs:sync",
+      "notifications:notify",
+    ]);
   });
 
   it("AppModule com WORKERS_ENABLED=false: providers existem, mas nenhum worker liga", async () => {
@@ -113,6 +121,7 @@ describe("grafo de módulos de produção", () => {
     expect(ref.get(ImportCleanupJob).running).toBe(false);
     expect(ref.get(MonitorJob).running).toBe(false);
     expect(ref.get(AopJob).running).toBe(false);
+    expect(ref.get(NotificationJob).running).toBe(false);
     // O broadcast da inbox é por processo HTTP (repassa aos sockets dele), não é worker.
     expect(ref.get(InboxBroadcast)).toBeInstanceOf(InboxBroadcast);
     expect(groups).toEqual([]);
@@ -146,7 +155,14 @@ describe("grafo de módulos de produção", () => {
     expect(ref.get(ImportCleanupJob).running).toBe(true);
     expect(ref.get(MonitorJob).running).toBe(true);
     expect(ref.get(AopJob).running).toBe(true);
-    expect(groups.sort()).toEqual(["jobs:aops", "jobs:imports", "jobs:resumers", "jobs:sync"]);
+    expect(ref.get(NotificationJob).running).toBe(true);
+    expect(groups.sort()).toEqual([
+      "jobs:aops",
+      "jobs:imports",
+      "jobs:resumers",
+      "jobs:sync",
+      "notifications:notify",
+    ]);
     expect(controllersOf(ref)).toEqual([]);
     expect(ref.get(MarketService)).toBeInstanceOf(MarketService);
     expect(() => ref?.get(MarketController, { strict: false })).toThrow();

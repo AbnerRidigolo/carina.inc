@@ -17,6 +17,7 @@ import { LlmModule } from "./modules/llm/llm.module.js";
 import { EvaluationModule } from "./modules/evaluation/evaluation.module.js";
 import { MarketModule } from "./modules/market/market.module.js";
 import { MonitorModule } from "./modules/monitor/monitor.module.js";
+import { NotificationsCoreModule } from "./modules/notifications/notifications-core.module.js";
 import { OrchestratorModule } from "./modules/orchestrator/orchestrator.module.js";
 import { TenancyModule } from "./modules/tenancy/tenancy.module.js";
 import { WatchtowerModule } from "./modules/watchtower/watchtower.module.js";
@@ -29,7 +30,7 @@ export interface AppModuleOptions {
 /**
  * Módulo raiz do processo HTTP (main.ts): rotas REST, gateway WebSocket, health e — com
  * WORKERS_ENABLED !== "false" — também os workers de fundo (SyncWorker, ResumeWorker,
- * ReconciliationJob), para rodar tudo num processo só em desenvolvimento.
+ * ReconciliationJob, NotificationJob…), para rodar tudo num processo só em desenvolvimento.
  *
  * Ordem dos imports: TenancyModule ANTES do LimitsModule. Os guards globais rodam na ordem de
  * registro, e o RateLimitGuard precisa de `req.tenant` já preenchido pelo ApiKeyGuard (ver
@@ -57,6 +58,7 @@ export class AppModule {
         BuilderModule,
         AopsModule,
         MonitorModule,
+        NotificationsCoreModule,
         KnowledgeModule,
         LlmModule,
         AgentsModule,

@@ -26,6 +26,12 @@ import { redisDbOf } from "../setup/redis-dbs.js";
 
 const REDIS_DB = redisDbOf("seed/seed.int.spec.ts");
 
+/** Variáveis exigidas por NODE_ENV=production desde as notificações. */
+const PROD_NOTIFY = {
+  NOTIFY_MODE: "mock",
+  NOTIFICATIONS_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
+};
+
 function seedEnv(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   return {
     ...process.env,
@@ -290,13 +296,14 @@ describe("seed de demo", () => {
   describe("produção", () => {
     it("recusa as chaves fixas de demo com NODE_ENV=production sem a liberação explícita", async () => {
       const before = await demoTenantIds();
-      await expect(seed({ env: seedEnv({ NODE_ENV: "production" }) })).rejects.toBeInstanceOf(
-        SeedRefusedError,
-      );
+      await expect(
+        seed({ env: seedEnv({ ...PROD_NOTIFY, NODE_ENV: "production" }) }),
+      ).rejects.toBeInstanceOf(SeedRefusedError);
       // Uma só chave fixa também basta para recusar.
       await expect(
         seed({
           env: seedEnv({
+            ...PROD_NOTIFY,
             NODE_ENV: "production",
             DEMO_APP_KEY: "sk-live-0123456789abcdefghijABCDEFGHIJ01",
           }),
@@ -320,7 +327,7 @@ describe("seed de demo", () => {
 
     it("com SEED_ALLOW_DEMO_KEYS=true roda em produção (demo local via docker compose)", async () => {
       const r = await seed({
-        env: seedEnv({ NODE_ENV: "production", SEED_ALLOW_DEMO_KEYS: "true" }),
+        env: seedEnv({ ...PROD_NOTIFY, NODE_ENV: "production", SEED_ALLOW_DEMO_KEYS: "true" }),
         logger: captureLogger(),
       });
       expect(await demoTenantIds()).toEqual([r.tenantId]);

@@ -145,6 +145,29 @@ export class TenantPrismaService {
   }
 
   /**
+   * Ids dos tenants com entrega de notificação vencida (`notification_due_tenant_ids()`, SECURITY
+   * DEFINER, migrations/0012): não suspensos e com ao menos uma entrega `pending` cujo
+   * `next_attempt_at` já passou. Mesmo desenho de `activeTenantIds`: só ids, e cada tenant é tratado
+   * depois sob `TenantContext.run`.
+   */
+  async notificationDueTenantIds(): Promise<string[]> {
+    const rows = await this.base.$queryRaw<{ id: string }[]>`
+      SELECT notification_due_tenant_ids() AS id`;
+    return rows.map((r) => r.id);
+  }
+
+  /**
+   * Apaga as entregas de notificação criadas antes de `cutoff` em TODOS os tenants (inclusive
+   * suspensos) via `notification_purge_old()` (SECURITY DEFINER, migrations/0012). Roda como
+   * carina_app sem contexto de tenant; devolve só a contagem.
+   */
+  async notificationPurgeOld(cutoff: Date): Promise<number> {
+    const rows = await this.base.$queryRaw<{ n: number }[]>`
+      SELECT notification_purge_old(${cutoff.toISOString()}::timestamptz)::int AS n`;
+    return rows[0]?.n ?? 0;
+  }
+
+  /**
    * Transação interativa com o contexto atual fixado antes de `fn`. O contexto é lido na chamada
    * (corpo síncrono do método async); `withClient` dentro de `fn` não muda o `tx`. Todo o
    * trabalho de `fn` usa a mesma conexão e o mesmo contexto.

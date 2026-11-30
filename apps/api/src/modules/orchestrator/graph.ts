@@ -455,8 +455,9 @@ export function buildGraph(deps: GraphDeps, checkpointer: BaseCheckpointSaver) {
             type: "notification",
             tenantId,
             clientId,
+            occurredAt: new Date().toISOString(),
             kind: "action.executed",
-            text: `Ação ${proposal.action} executada`,
+            data: { action: proposal.action },
           });
         } catch (err) {
           logger.error({

@@ -32,6 +32,10 @@ x-runtime-env: &runtime-env
   LLM_MODE: ${LLM_MODE:-mock}
   # Idem: MARKET_MODE é obrigatória em produção (mock por padrão na demo).
   MARKET_MODE: ${MARKET_MODE:-mock}
+  # Idem para as notificações: NOTIFY_MODE e a chave de cifra são obrigatórias em produção. A chave
+  # padrão é só da demo local (32 bytes em base64); troque-a em qualquer uso real.
+  NOTIFY_MODE: ${NOTIFY_MODE:-mock}
+  NOTIFICATIONS_ENCRYPTION_KEY: ${NOTIFICATIONS_ENCRYPTION_KEY:-Y2FyaW5hLWRlbW8tbm90aWZpY2F0aW9ucy1rZXkhISE=}
   OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
   GROQ_API_KEY: ${GROQ_API_KEY:-}
   NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}

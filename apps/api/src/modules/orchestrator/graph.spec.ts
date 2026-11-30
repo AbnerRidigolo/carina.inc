@@ -684,7 +684,14 @@ describe("OrchestratorService (grafo, mock + MemorySaver)", () => {
       expect(s.inbox.request).not.toHaveBeenCalled();
       expect(s.streams.publish).toHaveBeenCalledWith(
         "notifications",
-        expect.objectContaining({ type: "notification", tenantId: T, clientId: C }),
+        expect.objectContaining({
+          type: "notification",
+          tenantId: T,
+          clientId: C,
+          kind: "action.executed",
+          data: { action: "create_alert" },
+          occurredAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/),
+        }),
       );
     });
 

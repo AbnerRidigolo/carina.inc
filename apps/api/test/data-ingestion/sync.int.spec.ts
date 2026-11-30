@@ -415,8 +415,9 @@ describe("SyncWorker consumindo jobs (grupo sync)", () => {
       type: "notification",
       tenantId: T.tenantId,
       clientId: client,
-      kind: "info",
-      text: "olá",
+      occurredAt: new Date().toISOString(),
+      kind: "action.executed",
+      data: { action: "create_alert" },
     });
     await streams.publish("jobs", {
       eventId: randomUUID(),

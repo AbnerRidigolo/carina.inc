@@ -165,7 +165,15 @@ describe("MarketCoreModule: escolha do provedor", () => {
     expect(plain.get(MARKET_LOGGER)).toBeDefined();
     await plain.close();
     const warn = vi.fn();
-    ref = await boot({ NODE_ENV: "production", MARKET_MODE: "mock" }, { warn });
+    ref = await boot(
+      {
+        NODE_ENV: "production",
+        MARKET_MODE: "mock",
+        NOTIFY_MODE: "mock",
+        NOTIFICATIONS_ENCRYPTION_KEY: Buffer.alloc(32, 1).toString("base64"),
+      },
+      { warn },
+    );
     expect(warn).toHaveBeenCalledWith({ msg: "preços simulados (MARKET_MODE=mock)" });
   });
 });

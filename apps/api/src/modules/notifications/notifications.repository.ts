@@ -254,6 +254,20 @@ export class NotificationsRepository {
     return row === undefined ? null : toDestination(row);
   }
 
+  /**
+   * Como `getDestination`, mas trava a linha (`FOR UPDATE`) até o fim da `tx`: serializa os
+   * disparos de teste do mesmo destino (a checagem de `lastTestAt` e o `enqueue` do segundo só
+   * rodam depois do COMMIT do primeiro).
+   */
+  async lockDestination(tx: Tx, id: string): Promise<Destination | null> {
+    if (!UUID_RE.test(id)) return null;
+    const rows = await tx.$queryRaw<DestinationRow[]>`
+      SELECT ${DESTINATION_COLUMNS} FROM notification_destination WHERE id = ${id}::uuid
+         FOR UPDATE`;
+    const row = rows[0];
+    return row === undefined ? null : toDestination(row);
+  }
+
   /** Segredo SELADO do webhook; `null` como em `getDestination`, ou se o destino é de e-mail. */
   async getDestinationSecret(tx: Tx, id: string): Promise<string | null> {
     if (!UUID_RE.test(id)) return null;

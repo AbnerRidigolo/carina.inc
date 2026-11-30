@@ -139,6 +139,7 @@ describe("grafo de módulos de produção", () => {
         "IngestionController",
         "MarketController",
         "MonitorController",
+        "NotificationsController",
         "WatchtowerController",
       ].sort(),
     );

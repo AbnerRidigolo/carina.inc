@@ -47,6 +47,17 @@ export class ManualRunTooSoonError extends DomainError {
     super(message, retryAfterSeconds);
   }
 }
+/** Disparo de teste do mesmo destino de notificação no último minuto; sempre com `Retry-After`. */
+export class TestTooSoonError extends DomainError {
+  readonly code = "test_too_soon";
+  readonly status = 409;
+
+  // Não é inútil: torna `retryAfterSeconds` obrigatório (a base o deixa opcional).
+  // eslint-disable-next-line @typescript-eslint/no-useless-constructor
+  constructor(message: string, retryAfterSeconds: number) {
+    super(message, retryAfterSeconds);
+  }
+}
 export class ApprovalConflictError extends DomainError {
   readonly code = "approval_conflict";
   readonly status = 409;

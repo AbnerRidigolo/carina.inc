@@ -64,13 +64,19 @@ export const REDIS_DBS = {
  * - aops/aop-run.int.spec.ts divide com app/app-graph.int.spec.ts pelo mesmo motivo; chama o
  *   handler do AopJob direto (não consome `jobs`) e só apaga `aops:*`, as chaves de cota dos
  *   próprios tenants e as próprias entradas de `notifications` (lidas filtrando pelo tenant).
+ * - notifications/notifications.e2e.spec.ts divide com routes/route-scopes.e2e.spec.ts, que só sobe
+ *   o AppModule sem workers e enumera rotas; as notificações também sobem sem workers e só usam o
+ *   lock `notify:tick` (na volta do job chamada pelo teste) e as chaves de limite dos próprios
+ *   tenants.
  */
 export const SHARED_REDIS_DBS = {
   int: {
     "monitor/monitor.int.spec.ts": "app/app-graph.int.spec.ts",
     "aops/aop-run.int.spec.ts": "app/app-graph.int.spec.ts",
   },
-  e2e: {},
+  e2e: {
+    "notifications/notifications.e2e.spec.ts": "routes/route-scopes.e2e.spec.ts",
+  },
 } as const satisfies {
   int: Record<string, keyof (typeof REDIS_DBS)["int"]>;
   e2e: Record<string, keyof (typeof REDIS_DBS)["e2e"]>;

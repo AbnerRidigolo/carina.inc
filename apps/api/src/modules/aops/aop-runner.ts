@@ -26,13 +26,19 @@
  * `refine`) e o texto livre cortado em `MAX_OUTPUT_CHARS`; aqui, por defesa, o texto é cortado de
  * novo e um valor que não serializa vira `{ failed: true }`.
  *
+ * Ao fim, se algum cliente rodou, falhou ou foi pulado (`ok + failed + skipped > 0`), publica
+ * `aop.finished` com as contagens no stream `notifications`, em melhor esforço; um disparo todo
+ * `already_ran` (reentrega) não publica de novo.
+ *
  * Logs só com ids e contagens: nunca a descrição, o nome do AOP, o externalId ou os resultados.
  */
+import { randomUUID } from "node:crypto";
 import { AOP_MAX_CLIENTS, type Aop, type AopRun } from "@carina/shared";
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { TenantContext } from "../../core/context/tenant-context.js";
 import { TenantPrismaService } from "../../core/database/tenant-prisma.service.js";
 import { QuotaExceededError } from "../../core/errors/domain-errors.js";
+import { StreamsService } from "../../core/redis/streams.service.js";
 import type { Prisma } from "../../generated/prisma/client.js";
 import { MAX_OUTPUT_CHARS, agentFailure, isAgentFailure } from "../agents/agent.js";
 import { AgentRegistry } from "../agents/agent-registry.js";
@@ -135,6 +141,7 @@ export class AopRunner {
     @Inject(WatchtowerService) private readonly watchtower: Pick<WatchtowerService, "review">,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(AOP_LOGGER) private readonly logger: AopLogger,
+    @Inject(StreamsService) private readonly streams: Pick<StreamsService, "publish">,
   ) {}
 
   /** Executa o AOP para cada cliente (sequencial, até `AOP_MAX_CLIENTS`). */
@@ -202,7 +209,48 @@ export class AopRunner {
       alreadyRan: summary.alreadyRan,
       errors: summary.errors,
     });
+    if (summary.ok + summary.failed + summary.skipped > 0) {
+      await this.notifyFinished(tenantId, aop, opts, summary);
+    }
     return summary;
+  }
+
+  /**
+   * `aop.finished` no stream `notifications` (spec notificações §4.1), em melhor esforço: a falha
+   * ao publicar é logada (só ids) e nunca derruba a execução, já gravada e cobrada. Sem cliente
+   * (`clientId` vazio): o AOP é do tenant.
+   */
+  private async notifyFinished(
+    tenantId: string,
+    aop: Aop,
+    opts: AopRunOptions,
+    summary: AopRunSummary,
+  ): Promise<void> {
+    try {
+      await this.streams.publish("notifications", {
+        eventId: randomUUID(),
+        type: "notification",
+        tenantId,
+        clientId: "",
+        occurredAt: new Date(this.clock()).toISOString(),
+        kind: "aop.finished",
+        data: {
+          aopId: aop.id,
+          fireAt: opts.fireAt.toISOString(),
+          trigger: opts.trigger,
+          ok: summary.ok,
+          failed: summary.failed,
+          skipped: summary.skipped,
+        },
+      });
+    } catch (err) {
+      this.logger.error({
+        msg: "Falha ao publicar aop.finished; a execução foi concluída",
+        ...errorFields(err),
+        tenantId,
+        aopId: aop.id,
+      });
+    }
   }
 
   /** Cota mensal do tenant fixado (lida sob RLS: o tenant só enxerga a própria linha). */

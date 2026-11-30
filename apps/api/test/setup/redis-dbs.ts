@@ -62,8 +62,8 @@ export const REDIS_DBS = {
  *   chaves (o `consume` dele é um no-op); o monitor só apaga `monitor:*` e `market:*` e filtra
  *   `inbox.events` pelos próprios tenants.
  * - aops/aop-run.int.spec.ts divide com app/app-graph.int.spec.ts pelo mesmo motivo; chama o
- *   handler do AopJob direto (não consome `jobs`) e só apaga `aops:*` e as chaves de cota dos
- *   próprios tenants.
+ *   handler do AopJob direto (não consome `jobs`) e só apaga `aops:*`, as chaves de cota dos
+ *   próprios tenants e as próprias entradas de `notifications` (lidas filtrando pelo tenant).
  */
 export const SHARED_REDIS_DBS = {
   int: {

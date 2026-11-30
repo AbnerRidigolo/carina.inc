@@ -375,4 +375,43 @@ describe("AOPs: execução no worker (AopJob + AopRunner, LLM mock)", () => {
     expect((await usageOf(tenantId)).map((u) => u.client_id)).toEqual([clients["a1"]]);
     expect(logged).toContainEqual(expect.objectContaining({ msg: "AOP executado", skipped: 1 }));
   });
+
+  it("AOP que roda publica aop.finished em notifications; reentrega toda already_ran não publica", async () => {
+    const { tenantId } = await tenantWith(["a1"]);
+    const aopId = await aopFor(tenantId, ["a1", "sumiu"], ["insight"]);
+    /** Entradas deste tenant no stream (o DB é dividido: filtra pelo tenant). */
+    const entriesOf = async () =>
+      (await redis.xrange("notifications", "-", "+"))
+        .map(([id, fields]) => ({
+          id,
+          event: JSON.parse(fields[fields.indexOf("data") + 1] ?? "{}") as StreamEvent,
+        }))
+        .filter((e) => e.event.tenantId === tenantId);
+    const notificationsOf = async () => (await entriesOf()).map((e) => e.event);
+
+    const fireAt = "2026-11-27T12:04:00.000Z";
+    await job.handle(manual(tenantId, aopId, fireAt));
+    const events = await notificationsOf();
+    expect(events).toEqual([
+      {
+        eventId: expect.any(String),
+        type: "notification",
+        tenantId,
+        clientId: "",
+        occurredAt: new Date(FRIDAY_0905).toISOString(),
+        kind: "aop.finished",
+        data: { aopId, fireAt, trigger: "manual", ok: 1, failed: 0, skipped: 1 },
+      },
+    ]);
+
+    // Outro AOP só com a1: roda e publica; a reentrega (tudo already_ran) não publica de novo.
+    const onlyA1 = await aopFor(tenantId, ["a1"], ["insight"]);
+    await job.handle(manual(tenantId, onlyA1, fireAt));
+    expect(await notificationsOf()).toHaveLength(2);
+    await job.handle(manual(tenantId, onlyA1, fireAt));
+    expect(await notificationsOf()).toHaveLength(2);
+
+    // Só as entradas deste teste saem do stream (o DB é dividido).
+    await redis.xdel("notifications", ...(await entriesOf()).map((e) => e.id));
+  });
 });

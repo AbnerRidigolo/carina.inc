@@ -156,6 +156,11 @@ function setup(opts: SetupOpts = {}) {
     }),
   };
   const logger: AopLogger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  const streams = {
+    publish: vi.fn<(stream: string, event: unknown) => Promise<string>>(() =>
+      Promise.resolve("1-0"),
+    ),
+  };
   let now = Date.parse("2026-11-27T12:05:00.000Z");
   const clock = () => (now += 250);
   const runner = new AopRunner(
@@ -168,6 +173,7 @@ function setup(opts: SetupOpts = {}) {
     watchtower as never,
     clock,
     logger,
+    streams,
   );
   const run = (aop: Aop = aopOf(), trigger: "schedule" | "manual" = "schedule", fireAt = FIRE) =>
     TenantContext.run({ tenantId: TENANT }, () => runner.run(aop, { fireAt, trigger }));
@@ -185,6 +191,7 @@ function setup(opts: SetupOpts = {}) {
     billing,
     watchtower,
     logger,
+    streams,
   };
 }
 
@@ -463,5 +470,53 @@ describe("AopRunner.run", () => {
     const s = setup({ clients: many });
     const summary = await s.run(aopOf({ clientIds: Object.keys(many) }));
     expect(summary.ok).toBe(20);
+  });
+});
+
+describe("AopRunner.run: notificação aop.finished", () => {
+  it("AOP que roda publica aop.finished com as contagens, sem cliente", async () => {
+    const s = setup({ clients: { c1: CLIENTS["c1"] ?? "", c2: CLIENTS["c2"] ?? "" } });
+    await s.run(aopOf({ clientIds: ["c1", "c2", "sumido"] }), "manual");
+
+    expect(s.streams.publish).toHaveBeenCalledTimes(1);
+    expect(s.streams.publish).toHaveBeenCalledWith("notifications", {
+      eventId: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      type: "notification",
+      tenantId: TENANT,
+      clientId: "",
+      occurredAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/),
+      kind: "aop.finished",
+      data: {
+        aopId: AOP_ID,
+        fireAt: FIRE.toISOString(),
+        trigger: "manual",
+        ok: 2,
+        failed: 0,
+        skipped: 1,
+      },
+    });
+  });
+
+  it("disparo todo already_ran (ou só com erros) não publica", async () => {
+    const s = setup();
+    await s.run();
+    s.streams.publish.mockClear();
+    const again = await s.run();
+    expect(again).toMatchObject({ ok: 0, alreadyRan: 2 });
+    expect(s.streams.publish).not.toHaveBeenCalled();
+
+    const broken = setup({ billingFails: true });
+    expect(await broken.run()).toMatchObject({ ok: 0, errors: 2 });
+    expect(broken.streams.publish).not.toHaveBeenCalled();
+  });
+
+  it("falha ao publicar só é logada (só ids): a execução termina", async () => {
+    const s = setup();
+    s.streams.publish.mockRejectedValueOnce(new Error("redis fora c1"));
+    expect(await s.run()).toMatchObject({ ok: 2 });
+    expect(s.logger.error).toHaveBeenCalledWith(
+      expect.objectContaining({ tenantId: TENANT, aopId: AOP_ID, errName: "Error" }),
+    );
+    expect(allLogs(s.logger)).not.toContain("redis fora");
   });
 });

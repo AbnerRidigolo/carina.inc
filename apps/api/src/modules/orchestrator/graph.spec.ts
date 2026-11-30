@@ -695,6 +695,18 @@ describe("OrchestratorService (grafo, mock + MemorySaver)", () => {
       );
     });
 
+    it("reversível: falha ao publicar a notificação é logada e não derruba a ação", async () => {
+      s.streams.publish.mockRejectedValueOnce(new Error("redis fora"));
+      const threadId = newThread();
+      await turn(svc, threadId, "aplicar um alerta para o dólar");
+      expect(s.executed).toHaveBeenCalledTimes(1);
+      const state = await asClient(() => svc.finalState(threadId));
+      expect(state.results["executor"]).toMatchObject({ risk: "reversible", status: "succeeded" });
+      expect(s.logger.error).toHaveBeenCalledWith(
+        expect.objectContaining({ msg: expect.stringContaining("notification"), threadId }),
+      );
+    });
+
     it("executor (LLM) falhando: agentFailure, nada pedido nem executado", async () => {
       s = setup({ executor: () => ({ action: "" }) });
       svc = s.make();

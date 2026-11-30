@@ -36,6 +36,12 @@ export interface ConsumeOptions {
   consumer: string;
   handler: (e: StreamEvent) => Promise<void>;
   signal: AbortSignal;
+  /**
+   * Onde o grupo começa quando é CRIADO por esta chamada: `"0"` (padrão) processa todo o histórico
+   * do stream; `"$"` só o publicado depois da criação. Um grupo que já existe segue do ponto dele
+   * (o que chegou com o consumidor parado não se perde).
+   */
+  startId?: "0" | "$";
 }
 
 type RawEntry = [id: string, fields: string[] | null];
@@ -91,7 +97,7 @@ export class StreamsService {
     const { stream, group, consumer, signal } = opts;
     if (signal.aborted) return;
     try {
-      await this.redis.xgroup("CREATE", stream, group, "0", "MKSTREAM");
+      await this.redis.xgroup("CREATE", stream, group, opts.startId ?? "0", "MKSTREAM");
     } catch (err) {
       if (!errMessage(err).includes("BUSYGROUP")) throw err;
     }

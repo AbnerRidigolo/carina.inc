@@ -8,6 +8,7 @@ import { ImportsCoreModule } from "./modules/imports/imports-core.module.js";
 import { InboxCoreModule } from "./modules/inbox/inbox-core.module.js";
 import { MarketCoreModule } from "./modules/market/market-core.module.js";
 import { MonitorCoreModule } from "./modules/monitor/monitor-core.module.js";
+import { NotificationsCoreModule } from "./modules/notifications/notifications-core.module.js";
 import { OrchestratorModule } from "./modules/orchestrator/orchestrator.module.js";
 
 /**
@@ -21,9 +22,12 @@ import { OrchestratorModule } from "./modules/orchestrator/orchestrator.module.j
  * - ImportsCoreModule → ImportWorker (grupo `imports` do stream `jobs`) e ImportCleanupJob (timer
  *   de 5 min com lock global `imports:cleanup`);
  * - MonitorCoreModule → MonitorJob (timer de MONITOR_INTERVAL_MS, só no pregão, com lock global
- *   `monitor:tick`; grava portfolio_alert e publica `monitor.alert` em `inbox.events`);
+ *   `monitor:tick`; grava portfolio_alert e publica `monitor.alert` em `inbox.events` e em
+ *   `notifications`);
  * - AopsCoreModule → AopJob (agenda dos AOPs a cada AOP_TICK_MS com lock global `aops:tick` e
  *   disparo idempotente; disparos manuais pelo grupo `aops` do stream `jobs`).
+ * - NotificationsCoreModule → NotificationJob (grupo `notify` do stream `notifications` grava as
+ *   entregas; envio a cada NOTIFY_TICK_MS com lock global `notify:tick`).
  */
 @Module({
   imports: [
@@ -36,6 +40,7 @@ import { OrchestratorModule } from "./modules/orchestrator/orchestrator.module.j
     InboxCoreModule,
     MarketCoreModule,
     MonitorCoreModule,
+    NotificationsCoreModule,
     OrchestratorModule,
   ],
 })

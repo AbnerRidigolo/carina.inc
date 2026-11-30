@@ -145,6 +145,18 @@ export class TenantPrismaService {
   }
 
   /**
+   * Ids dos tenants com entrega de notificação vencida (`notification_due_tenant_ids()`, SECURITY
+   * DEFINER, migrations/0012): não suspensos e com ao menos uma entrega `pending` cujo
+   * `next_attempt_at` já passou. Mesmo desenho de `activeTenantIds`: só ids, e cada tenant é tratado
+   * depois sob `TenantContext.run`.
+   */
+  async notificationDueTenantIds(): Promise<string[]> {
+    const rows = await this.base.$queryRaw<{ id: string }[]>`
+      SELECT notification_due_tenant_ids() AS id`;
+    return rows.map((r) => r.id);
+  }
+
+  /**
    * Transação interativa com o contexto atual fixado antes de `fn`. O contexto é lido na chamada
    * (corpo síncrono do método async); `withClient` dentro de `fn` não muda o `tx`. Todo o
    * trabalho de `fn` usa a mesma conexão e o mesmo contexto.

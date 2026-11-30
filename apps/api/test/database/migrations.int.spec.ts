@@ -241,6 +241,8 @@ describe("migrações: papéis, grants e RLS (conectado como carina_app)", () =>
       "kg_entity",
       "kg_mention",
       "kg_relation",
+      "notification_delivery",
+      "notification_destination",
       "portfolio_alert",
       "position",
       "strategy",
@@ -254,6 +256,41 @@ describe("migrações: papéis, grants e RLS (conectado como carina_app)", () =>
         force: t.force,
         hasPolicy: Number(t.policies) > 0,
       }).toEqual({ table: t.relname, rls: true, force: true, hasPolicy: true });
+    }
+  });
+
+  it("toda função SECURITY DEFINER é do migrator, com search_path fixo e EXECUTE só para carina_app", async () => {
+    const fns = await migratorSql<{
+      name: string;
+      owner: string;
+      config: string[] | null;
+      public_exec: boolean;
+      app_exec: boolean;
+    }>(
+      `SELECT p.proname AS name, pg_get_userbyid(p.proowner) AS owner, p.proconfig AS config,
+              has_function_privilege('public', p.oid, 'EXECUTE') AS public_exec,
+              has_function_privilege('carina_app', p.oid, 'EXECUTE') AS app_exec
+         FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+        WHERE n.nspname = 'public' AND p.prosecdef
+        ORDER BY p.proname`,
+    );
+    expect(fns.map((f) => f.name)).toEqual([
+      "active_tenant_ids",
+      "aop_tenant_ids",
+      "import_cleanup_tenant_ids",
+      "monitor_tenant_ids",
+      "notification_due_tenant_ids",
+      "resolve_api_key",
+      "resolve_api_key_by_id",
+    ]);
+    for (const f of fns) {
+      expect({ ...f, name: f.name }).toEqual({
+        name: f.name,
+        owner: "carina_migrator",
+        config: ["search_path=public, pg_temp"],
+        public_exec: false,
+        app_exec: true,
+      });
     }
   });
 

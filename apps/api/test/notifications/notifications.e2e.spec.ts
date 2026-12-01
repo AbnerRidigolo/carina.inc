@@ -13,7 +13,7 @@
  * esvazia o DB nem consome grupos. Aqui só se usam o lock `notify:tick` e as chaves de limite dos
  * próprios tenants.
  */
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
@@ -59,7 +59,12 @@ describe("Notificações E2E", () => {
     t = await createTestApp({
       imports: [NotificationsModule],
       redisDb: REDIS_DB,
-      env: { NOTIFY_MODE: "live", NOTIFY_ALLOW_PRIVATE_NETWORKS: "true" },
+      env: {
+        NOTIFY_MODE: "live",
+        NOTIFY_ALLOW_PRIVATE_NETWORKS: "true",
+        // `live` recusa as chaves públicas (dev e demo): uma própria, só deste teste.
+        NOTIFICATIONS_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
+      },
     });
     strict = await createTestApp({ imports: [NotificationsModule], redisDb: REDIS_DB });
     server = t.app.getHttpServer() as Server_;

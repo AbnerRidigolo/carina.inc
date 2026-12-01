@@ -1,5 +1,12 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { brapiUrlAllowsToken, DEV_NOTIFICATIONS_KEY, loadEnv } from "./env.js";
+import {
+  brapiUrlAllowsToken,
+  DEMO_NOTIFICATIONS_KEY,
+  DEV_NOTIFICATIONS_KEY,
+  loadEnv,
+} from "./env.js";
 
 const min = {
   NODE_ENV: "test",
@@ -245,6 +252,38 @@ describe("loadEnv", () => {
       expect(() => loadEnv({ ...PROD, NOTIFY_MODE: "" })).toThrow(/NOTIFY_MODE/);
       expect(loadEnv({ ...PROD, NOTIFY_MODE: "live" }).NOTIFY_MODE).toBe("live");
       expect(loadEnv(PROD).NOTIFICATIONS_ENCRYPTION_KEY).toBe(KEY);
+    });
+
+    it("NOTIFY_MODE=live recusa chave pública (a da demo do compose ou a de dev) e chave ausente", () => {
+      const live = { ...min, NOTIFY_MODE: "live" };
+      expect(() =>
+        loadEnv({ ...live, NOTIFICATIONS_ENCRYPTION_KEY: DEMO_NOTIFICATIONS_KEY }),
+      ).toThrow(/NOTIFICATIONS_ENCRYPTION_KEY/);
+      expect(() =>
+        loadEnv({ ...live, NOTIFICATIONS_ENCRYPTION_KEY: DEV_NOTIFICATIONS_KEY }),
+      ).toThrow(/NOTIFICATIONS_ENCRYPTION_KEY/);
+      // Sem chave, fora de produção, cairia na de dev: em live também é recusado.
+      expect(() => loadEnv(live)).toThrow(/NOTIFICATIONS_ENCRYPTION_KEY/);
+      expect(() =>
+        loadEnv({
+          ...PROD,
+          NOTIFY_MODE: "live",
+          NOTIFICATIONS_ENCRYPTION_KEY: DEMO_NOTIFICATIONS_KEY,
+        }),
+      ).toThrow(/NOTIFICATIONS_ENCRYPTION_KEY/);
+      expect(loadEnv({ ...live, NOTIFICATIONS_ENCRYPTION_KEY: KEY }).NOTIFY_MODE).toBe("live");
+      // Em mock as chaves públicas seguem aceitas (demo local e testes).
+      expect(
+        loadEnv({ ...PROD, NOTIFICATIONS_ENCRYPTION_KEY: DEMO_NOTIFICATIONS_KEY }).NOTIFY_MODE,
+      ).toBe("mock");
+    });
+
+    it("a chave pública da demo é a mesma do docker-compose.yml", () => {
+      const compose = readFileSync(
+        fileURLToPath(new URL("../../../../../docker-compose.yml", import.meta.url)),
+        "utf8",
+      );
+      expect(compose).toContain(`NOTIFICATIONS_ENCRYPTION_KEY:-${DEMO_NOTIFICATIONS_KEY}}`);
     });
 
     it("produção sem chave → erro", () => {

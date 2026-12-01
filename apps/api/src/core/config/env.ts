@@ -22,6 +22,12 @@ export const DEV_NOTIFICATIONS_KEY = Buffer.from(
   "utf8",
 ).toString("base64");
 
+/**
+ * Chave de cifra PÚBLICA da demo local (o padrão de `NOTIFICATIONS_ENCRYPTION_KEY` no
+ * docker-compose.yml). Aceita só com `NOTIFY_MODE=mock`; com `live`, recusada no boot.
+ */
+export const DEMO_NOTIFICATIONS_KEY = "Y2FyaW5hLWRlbW8tbm90aWZpY2F0aW9ucy1rZXkhISE=";
+
 const boolString = (def: "true" | "false") =>
   z
     .preprocess(emptyToUndefined, z.enum(["true", "false"]).default(def))
@@ -196,6 +202,18 @@ export const EnvSchema = z
     {
       path: ["NOTIFICATIONS_ENCRYPTION_KEY"],
       message: "NOTIFICATIONS_ENCRYPTION_KEY precisa ser base64 de exatamente 32 bytes",
+    },
+  )
+  .refine(
+    (e) =>
+      e.NOTIFY_MODE !== "live" ||
+      (e.NOTIFICATIONS_ENCRYPTION_KEY !== undefined &&
+        e.NOTIFICATIONS_ENCRYPTION_KEY !== DEV_NOTIFICATIONS_KEY &&
+        e.NOTIFICATIONS_ENCRYPTION_KEY !== DEMO_NOTIFICATIONS_KEY),
+    {
+      path: ["NOTIFICATIONS_ENCRYPTION_KEY"],
+      message:
+        "NOTIFY_MODE=live exige uma NOTIFICATIONS_ENCRYPTION_KEY própria (a de dev e a da demo são públicas)",
     },
   )
   .refine((e) => e.NODE_ENV !== "production" || !e.NOTIFY_ALLOW_PRIVATE_NETWORKS, {

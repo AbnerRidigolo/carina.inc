@@ -129,13 +129,20 @@ describe("Notificações: enfileiramento pelo stream e envio no worker", () => {
     return { send: vi.fn(script) };
   }
 
-  function makeJob(opts: { webhook?: NotificationChannel; email?: NotificationChannel } = {}) {
+  function makeJob(
+    opts: {
+      webhook?: NotificationChannel;
+      email?: NotificationChannel;
+      /** ordem fixa dos tenants vencidos (padrão: a do banco) */
+      dueTenantIds?: () => Promise<string[]>;
+    } = {},
+  ) {
     const mock = new MockChannel();
     const channels = { webhook: opts.webhook ?? mock, email: opts.email ?? mock };
     let nowMs = Date.now() + 1000;
     const purgeOld = vi.fn<(now: Date) => Promise<number>>(() => Promise.resolve(0));
     const facade = {
-      dueTenantIds: () => repo.dueTenantIds(),
+      dueTenantIds: opts.dueTenantIds ?? (() => repo.dueTenantIds()),
       expireStale: repo.expireStale.bind(repo),
       claimDue: repo.claimDue.bind(repo),
       complete: repo.complete.bind(repo),
@@ -454,6 +461,18 @@ describe("Notificações: enfileiramento pelo stream e envio no worker", () => {
         status: "pending",
         last_error: "network",
       });
+      // A exceção do canal é logada com os ids da entrega e o tipo do erro (nunca a mensagem).
+      const thrown = logged.filter((l) => l.msg === "Canal lançou exceção no envio");
+      expect(thrown).toHaveLength(2);
+      for (const l of thrown) {
+        expect(l).toMatchObject({
+          errName: "Error",
+          deliveryId: expect.any(String),
+          eventId: expect.any(String),
+          kind: "webhook",
+          host: "hooks.example.com",
+        });
+      }
       const logs = JSON.stringify(logged);
       expect(logs).toContain("hooks.example.com");
       for (const leaked of ["/carina", "token=abc", SECRET, "mesa@example.com", "cli-env"]) {
@@ -493,6 +512,65 @@ describe("Notificações: enfileiramento pelo stream e envio no worker", () => {
       expect(peak).toBeLessThanOrEqual(5);
       expect(peak).toBeGreaterThan(1);
       expect(await s.run(tenants)).toEqual({ sent: 20, retried: 0, failed: 0, expired: 0 });
+    });
+
+    /** Tenant com `n` entregas `aop.finished` pendentes para um destino de e-mail. */
+    async function busyTenant(n: number, input: NewDestination = email(["aop.finished"])) {
+      const t = await tenant();
+      const d = await destination(t, input);
+      const rows = Array.from({ length: n }, () => {
+        const eventId = randomUUID();
+        return {
+          destinationId: d.id,
+          eventId,
+          eventType: "aop.finished" as const,
+          payload: { eventId, type: "ping", occurredAt: "2026-11-27T12:00:00.000Z" } as never,
+        };
+      });
+      await inTx(t, (tx) => repo.enqueue(tx, rows));
+      return t;
+    }
+
+    it("com 8 tenants cheios, uma volta serve todos (parte justa do teto, não os 5 primeiros)", async () => {
+      const tenants: string[] = [];
+      for (let i = 0; i < 8; i++) tenants.push(await busyTenant(20));
+      const mail = scripted(() => Promise.resolve({ outcome: "sent" }));
+      const s = makeJob({ email: mail });
+
+      expect(await s.run(tenants)).toEqual({ sent: 100, retried: 0, failed: 0, expired: 0 });
+      for (const t of tenants) {
+        const sent = (await deliveriesOf(t)).filter((r) => r.status === "sent").length;
+        // ceil(100 / 8) = 13 por tenant (o último fica com o que sobrou do teto)
+        expect(sent, t).toBeGreaterThanOrEqual(9);
+        expect(sent, t).toBeLessThanOrEqual(13);
+      }
+    });
+
+    it("webhook preso de um tenant não segura o envio dos outros na mesma volta", async () => {
+      const slow = await busyTenant(2, webhook(["aop.finished"]));
+      const fast = await busyTenant(6);
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((r) => (release = r));
+      const hook = scripted(async () => {
+        await held;
+        return { outcome: "retry", error: "timeout" };
+      });
+      const mail = scripted(() => Promise.resolve({ outcome: "sent" }));
+      // O tenant preso vem primeiro na lista (pior caso da ordem antiga, sequencial por tenant).
+      const s = makeJob({
+        webhook: hook,
+        email: mail,
+        dueTenantIds: () => Promise.resolve([slow, fast]),
+      });
+
+      const tick = s.run([slow, fast]);
+      try {
+        await vi.waitFor(() => expect(mail.send).toHaveBeenCalledTimes(6), { timeout: 3000 });
+        expect(hook.send).toHaveBeenCalledTimes(2);
+      } finally {
+        release();
+      }
+      expect(await tick).toEqual({ sent: 6, retried: 2, failed: 0, expired: 0 });
     });
 
     it("lock com outra réplica → volta vazia, sem purgar nem enviar", async () => {

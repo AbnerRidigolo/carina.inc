@@ -9,6 +9,7 @@ export const SCOPES = [
   "eval:run",
   "builder:run",
   "aops:manage",
+  "notifications:manage",
   "admin",
 ] as const;
 export type Scope = (typeof SCOPES)[number];

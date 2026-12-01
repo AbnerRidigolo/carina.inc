@@ -17,7 +17,7 @@ import { LlmModule } from "./modules/llm/llm.module.js";
 import { EvaluationModule } from "./modules/evaluation/evaluation.module.js";
 import { MarketModule } from "./modules/market/market.module.js";
 import { MonitorModule } from "./modules/monitor/monitor.module.js";
-import { NotificationsCoreModule } from "./modules/notifications/notifications-core.module.js";
+import { NotificationsModule } from "./modules/notifications/notifications.module.js";
 import { OrchestratorModule } from "./modules/orchestrator/orchestrator.module.js";
 import { TenancyModule } from "./modules/tenancy/tenancy.module.js";
 import { WatchtowerModule } from "./modules/watchtower/watchtower.module.js";
@@ -58,7 +58,7 @@ export class AppModule {
         BuilderModule,
         AopsModule,
         MonitorModule,
-        NotificationsCoreModule,
+        NotificationsModule,
         KnowledgeModule,
         LlmModule,
         AgentsModule,

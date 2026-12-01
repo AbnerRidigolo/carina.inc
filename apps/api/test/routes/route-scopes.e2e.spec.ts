@@ -111,9 +111,14 @@ describe("Escopos das rotas registradas", () => {
         "GET /market/history/:symbol",
         "GET /market/macro",
         "GET /market/quotes",
+        "GET /notifications/deliveries",
+        "GET /notifications/destinations",
+        "GET /notifications/destinations/:id",
         "GET /ready",
         "GET /usage",
+        "DELETE /notifications/destinations/:id",
         "PATCH /aops/:id",
+        "PATCH /notifications/destinations/:id",
         "POST /aops",
         "POST /aops/:id/run",
         "POST /builder/strategies",
@@ -123,6 +128,9 @@ describe("Escopos das rotas registradas", () => {
         "POST /clients/:clientId/imports",
         "POST /clients/:clientId/positions",
         "POST /inbox/:id/decision",
+        "POST /notifications/destinations",
+        "POST /notifications/destinations/:id/rotate-secret",
+        "POST /notifications/destinations/:id/test",
         "POST /clients/:clientId/transactions",
         "POST /ws/ticket",
       ].sort(),
@@ -159,6 +167,7 @@ describe("Escopos das rotas registradas", () => {
         return { all: ["chat"], any: [] };
       if (r.route.startsWith("GET /market/")) return { all: ["market:read"], any: [] };
       if (r.route.includes("/aops")) return { all: ["aops:manage"], any: [] };
+      if (r.route.includes("/notifications/")) return { all: ["notifications:manage"], any: [] };
       if (r.route.includes("/builder/")) return { all: ["builder:run"], any: [] };
       if (r.route.startsWith("GET /eval/") || r.route === "POST /eval/submit")
         return { all: ["eval:run"], any: [] };

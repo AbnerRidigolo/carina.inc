@@ -17,6 +17,7 @@ Redis (limites atômicos, Streams) · LangGraph.js / LangChain.js · Zod compart
 - [Importação de arquivos](#importação-de-arquivos)
 - [Monitor de carteira](#monitor-de-carteira)
 - [Procedimentos agendados (AOPs)](#procedimentos-agendados-aops)
+- [Notificações (webhook e e-mail)](#notificações-webhook-e-e-mail)
 - [Arquitetura](#arquitetura)
 - [Garantias provadas por testes](#garantias-provadas-por-testes)
 - [Como rodar os testes](#como-rodar-os-testes)
@@ -46,7 +47,7 @@ O seed cria o tenant `demo`, três clientes sintéticos já sincronizados com a 
 
 | Variável            | Valor padrão                               | Escopos                                                           |
 | ------------------- | ------------------------------------------ | ----------------------------------------------------------------- |
-| `DEMO_APP_KEY`      | `sk-live-demoapp0000000000000000000000000` | `chat`, `data:write`, `market:read`, `eval:run`, `builder:run`, `aops:manage` |
+| `DEMO_APP_KEY`      | `sk-live-demoapp0000000000000000000000000` | `chat`, `data:write`, `market:read`, `eval:run`, `builder:run`, `aops:manage`, `notifications:manage` |
 | `DEMO_APPROVER_KEY` | `sk-live-demoapprover00000000000000000000` | `chat`, `inbox:decide`                                            |
 
 > **Essas chaves são públicas (estão neste repositório) e servem só para a demo local.** Com
@@ -144,7 +145,8 @@ orçamento próprio de chamadas) e registra um alerta quando a variação do dia
 `MONITOR_MOVE_THRESHOLD_PCT` (padrão 5%): no máximo um por cliente, ativo, dia e sentido. É
 determinístico, sem LLM e sem cobrança. O alerta é lido em `GET /api/clients/:clientId/alerts`
 (escopo `chat`), chega ao vivo pelo WebSocket (`portfolio_alert`) e aparece no painel "Alertas da
-carteira" da web. Não há notícias, volume anômalo nem canal externo (Fase 3); detalhes em
+carteira" da web. O tenant também pode recebê-lo por webhook ou e-mail
+([Notificações](#notificações-webhook-e-e-mail)). Não há notícias nem volume anômalo; detalhes em
 [ARQUITETURA](docs/ARCHITECTURE.md#15-monitor-de-carteira-monitor) e
 [limitações](docs/DECISOES-E-GARANTIAS.md#limitações-do-monitor-de-carteira).
 
@@ -231,11 +233,101 @@ da agenda é a de **São Paulo** (o Python usava UTC). A execução é assíncro
 unidade da cota **por cliente**, roda os agentes, cobra o tipo de trabalho como o chat e audita no
 Watchtower. O disparo agendado é idempotente (`claimFire`); o disparo manual (`/run`, 1 por AOP por
 minuto, senão 409; desligado também é 409) nunca consome o disparo agendado. Limitações: sem edição
-nem remoção (só ligar e desligar), sem entrega externa dos resultados, sem tela na web,
-`client_not_found` não entra no histórico de execuções (só no log do worker) e a heurística é só a
+nem remoção (só ligar e desligar), sem tela na web, a notificação `aop.finished` leva só as
+contagens (não o resultado dos agentes), `client_not_found` não entra no histórico de execuções (só no log do worker) e a heurística é só a
 contingência do LLM, com detecção aproximada de dia da semana; detalhes em
 [ARQUITETURA](docs/ARCHITECTURE.md#18-procedimentos-agendados-aops) e
 [decisões](docs/DECISOES-E-GARANTIAS.md#procedimentos-agendados-aops-fase-2-entrega-5).
+
+## Notificações (webhook e e-mail)
+
+O tenant cadastra **destinos** e recebe, de forma assíncrona e com novas tentativas, três tipos de
+evento: `monitor.alert` (alerta do monitor), `aop.finished` (fim de um disparo de AOP, com as
+contagens) e `action.executed` (ação reversível executada, só o nome da ação). Quem recebe é o
+**tenant**, nunca o cliente final: nenhum e-mail ou telefone de investidor é guardado. Escopo
+`notifications:manage` (a chave app da demo tem; chaves já existentes não o ganham sozinhas):
+
+```bash
+curl -s -X POST localhost:3000/api/notifications/destinations -H "$APP" -H 'Content-Type: application/json' \
+  -d '{"kind":"webhook","name":"Sistema interno","url":"https://exemplo.com.br/carina","events":["monitor.alert","aop.finished"]}'
+# → 201 {"id":"<uuid>","kind":"webhook",...,"enabled":true,"secret":"whsec_..."}   # o segredo aparece SÓ aqui
+curl -s -X POST localhost:3000/api/notifications/destinations -H "$APP" -H 'Content-Type: application/json' \
+  -d '{"kind":"email","name":"Equipe","emails":["ops@exemplo.com.br"],"events":["aop.finished"]}'   # 201, sem secret
+curl -s localhost:3000/api/notifications/destinations -H "$APP"            # os do tenant (nunca o segredo)
+curl -s localhost:3000/api/notifications/destinations/<uuid> -H "$APP"     # 404 se não for do tenant
+curl -s -X PATCH localhost:3000/api/notifications/destinations/<uuid> -H "$APP" -H 'Content-Type: application/json' \
+  -d '{"enabled":false}'                                                    # só enabled, events e name
+curl -s -X DELETE localhost:3000/api/notifications/destinations/<uuid> -H "$APP"           # 204 (as entregas vão junto)
+curl -s -X POST localhost:3000/api/notifications/destinations/<uuid>/rotate-secret -H "$APP"  # 200 {"secret":"whsec_..."} (só webhook)
+curl -s -X POST localhost:3000/api/notifications/destinations/<uuid>/test -H "$APP"           # 202: envia um ping
+curl -s "localhost:3000/api/notifications/deliveries?destinationId=&status=failed&limit=20&cursor=" -H "$APP"
+# → {"items":[{"id":"...","destinationId":"...","eventId":"...","eventType":"ping","status":"sent",
+#              "attempts":1,"lastError":null,"lastStatusCode":204,"createdAt":"...","sentAt":"..."}],"nextCursor":null}
+```
+
+Até 10 destinos por tenant; `events` de 1 a 3 tipos; webhook com URL `https:` (`http:` só fora de
+produção), sem usuário e senha, e um host que resolva só para endereços públicos (endereço interno
+ou host que não resolve → 422); e-mail com 1 a 5 endereços. URL e e-mails não mudam depois de
+criados (crie outro destino). O teste grava direto uma entrega `ping` para aquele destino, mesmo
+que ele não a assine; no máximo 1 por destino por minuto (409 `test_too_soon` com `Retry-After`).
+Nada disso é cobrado.
+
+O corpo é igual nos dois canais (o e-mail o formata em texto puro). Sem `tenantId`, e com o
+`externalId` do cliente (nulo em `aop.finished` e `ping`):
+
+```json
+{
+  "eventId": "6f1c2b0e-3a51-4c8e-9a43-2f6f4b7d1e20",
+  "type": "monitor.alert",
+  "occurredAt": "2026-11-27T14:05:00.000Z",
+  "clientExternalId": "cliente-arrojado",
+  "data": {
+    "alert": {
+      "id": "0b8e8f0a-6d0e-4b8f-9a0e-1c2d3e4f5a6b",
+      "assetCode": "PETR4",
+      "direction": "down",
+      "changePct": "-5.20",
+      "price": "28.44",
+      "tradingDay": "2026-11-27",
+      "createdAt": "2026-11-27T14:05:00.000Z"
+    }
+  }
+}
+```
+
+`aop.finished` traz `data = { aopId, fireAt, trigger, ok, failed, skipped }`; `action.executed`,
+`data = { action }`; `ping`, `data = {}`. Cada POST do webhook leva `X-Carina-Event-Id`,
+`X-Carina-Timestamp` (unix, segundos) e `X-Carina-Signature: v1=<hex>`, o HMAC-SHA256 com o
+segredo de `"<timestamp>.<corpo>"`. Verifique sobre o corpo **cru** (antes de qualquer
+`JSON.parse`), em tempo constante e com uma janela de 5 minutos, e deduplique pelo `eventId` (uma
+falha de rede pode reenviar o mesmo evento):
+
+```js
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+export function verifyCarina(secret, headers, rawBody) {
+  const ts = String(headers["x-carina-timestamp"] ?? "");
+  if (!/^\d+$/.test(ts) || Math.abs(Date.now() / 1000 - Number(ts)) > 300) return false;
+  const expected = Buffer.from(
+    "v1=" + createHmac("sha256", secret).update(`${ts}.${rawBody}`).digest("hex"),
+  );
+  const got = Buffer.from(String(headers["x-carina-signature"] ?? ""));
+  return got.length === expected.length && timingSafeEqual(got, expected);
+}
+```
+
+A entrega roda no worker (`NotificationJob`, a cada `NOTIFY_TICK_MS`): 2xx é `sent`; timeout, rede,
+5xx, 408 e 429 tentam de novo depois de 1 min, 5 min, 30 min e 2 h (a 5ª falha é `failed`); outro
+4xx, 3xx (redirecionamento não é seguido) e endereço bloqueado falham na hora. Variáveis:
+`NOTIFY_MODE` (`mock` padrão fora de produção, que não envia nada; obrigatória em produção),
+`NOTIFICATIONS_ENCRYPTION_KEY` (cifra do segredo; obrigatória em produção), `SMTP_*` (sem
+`SMTP_HOST`, o e-mail falha com `config_missing`), `NOTIFY_TICK_MS` e
+`NOTIFY_ALLOW_PRIVATE_NETWORKS` (só dev e testes); todas em [.env.example](.env.example).
+Limitações: sem WhatsApp (entrega 2), sem edição de URL ou e-mails, sem reenvio manual de uma
+entrega que falhou, sem tela na web, e um evento pode se perder entre o COMMIT do produtor e a
+publicação no stream (a mesma perda possível do WebSocket). Detalhes em
+[ARQUITETURA](docs/ARCHITECTURE.md#19-notificações-ao-tenant-notifications) e
+[decisões](docs/DECISOES-E-GARANTIAS.md#notificações-ao-tenant-fase-3-entrega-1).
 
 ## Arquitetura
 
@@ -247,7 +339,7 @@ flowchart LR
     graph["Orquestrador LangGraph.js<br/>classify → retrieve → especialistas → synthesize<br/>executor → approval (interrupt)"]
   end
   subgraph worker["processo worker"]
-    jobs["Sync · ResumeWorker · Reconciliação · Monitor · AOPs"]
+    jobs["Sync · ResumeWorker · Reconciliação · Monitor · AOPs · Notificações"]
   end
   pg[("PostgreSQL 17 + pgvector<br/>RLS FORCE · checkpoints do grafo")]
   redis[("Redis 7<br/>Streams · limites atômicos · tickets WS")]
@@ -333,6 +425,13 @@ e `redis:7-alpine`), conectados como `carina_app`, que é `NOSUPERUSER NOBYPASSR
   [`aops.e2e.spec.ts`](apps/api/test/aops/aops.e2e.spec.ts),
   [`aop-run.int.spec.ts`](apps/api/test/aops/aop-run.int.spec.ts),
   [`schedule.spec.ts`](apps/api/src/modules/aops/schedule.spec.ts).
+- **Notificações**: escopo `notifications:manage`, segredo do webhook só na criação e na rotação,
+  destino de outro tenant é 404, URL interna é 422, o ping chega ao receptor com assinatura válida,
+  o segundo teste no minuto é 409, DNS que muda para endereço interno no envio é recusado sem
+  conexão e o redirecionamento não é seguido:
+  [`notifications.e2e.spec.ts`](apps/api/test/notifications/notifications.e2e.spec.ts),
+  [`delivery.int.spec.ts`](apps/api/test/notifications/delivery.int.spec.ts),
+  [`webhook.channel.spec.ts`](apps/api/src/modules/notifications/channels/webhook.channel.spec.ts).
 - **Fluxo completo** pela fiação de produção:
   [`full-flow.e2e.spec.ts`](apps/api/test/flow/full-flow.e2e.spec.ts).
 
@@ -394,6 +493,9 @@ limite conhecido:
 - **Modo live sem teste automatizado**, Redis Streams sem `MAXLEN` e uma instância só exercitada.
 - As chaves de demo são públicas, e o ticket do WebSocket vai na query string (vale 30 s e uma
   vez).
+- **A chave de cifra das notificações do `docker-compose.yml` é PÚBLICA** (está neste
+  repositório) e serve só para a demo: qualquer uso real precisa definir a sua
+  `NOTIFICATIONS_ENCRYPTION_KEY` (`openssl rand -base64 32`).
 
 A lista completa, com os próximos passos de engenharia em ordem de prioridade, está em
 [Segurança](docs/DECISOES-E-GARANTIAS.md#segurança-o-que-saber-antes-de-expor) e
@@ -406,7 +508,9 @@ já feitos; notas de corretagem em PDF na entrega 2), AOPs, `builder` e os agent
 Dos seis, quatro de chat (strategist, tax, researcher e assessor_liaison, até 3 por pergunta) e o
 categorizer (regras determinísticas na ingestão, sem LLM) estão feitos. O researcher responde só com a
 base de conhecimento (sem web) e o assessor_liaison só redige (nada é enviado). O monitor de carteira também
-está feito (alerta pela API e pelo WebSocket, sem canal externo), e o `evaluation` (benchmark SEAL BR) e o `builder` (estratégias e backtest) também, só pela API. Os AOPs (procedimentos agendados) também estão feitos, só pela API e sem entrega externa dos resultados.
+está feito (alerta pela API, pelo WebSocket e pelas notificações), e o `evaluation` (benchmark SEAL BR) e o `builder` (estratégias e backtest) também, só pela API. Os AOPs (procedimentos agendados) também estão feitos, só pela API (o fim de cada disparo pode ser notificado).
 
-**Fase 3 — integrações e remoção do Python:** notificações externas (WhatsApp, SMTP e webhook) para os alertas do monitor
-e remoção de `legacy/python` e do job `legacy-python` do CI.
+**Fase 3 — integrações e remoção do Python:** notificações externas para o tenant: a entrega 1
+(webhook assinado e e-mail SMTP, para os alertas do monitor, o fim dos AOPs e as ações executadas)
+está feita; o WhatsApp é a entrega 2. Depois, a remoção de `legacy/python` e do job
+`legacy-python` do CI.

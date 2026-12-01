@@ -114,8 +114,9 @@ Desenho no [spec](superpowers/specs/2026-11-21-monitor-carteira-design.md); flux
 
 - **Sem notícias.** O provedor de cotações não tem esse dado.
 - **Sem volume anômalo.** Exigiria média histórica, o que custa cota do provedor.
-- **Sem canal externo.** O alerta chega pela API e pelo WebSocket; WhatsApp, e-mail e webhook ficam
-  para a Fase 3 (notificações).
+- **Canal externo só para o tenant.** Além da API e do WebSocket, o alerta pode ir ao webhook ou ao
+  e-mail do tenant ([Notificações](#notificações-ao-tenant-fase-3-entrega-1)); WhatsApp fica para a
+  entrega 2 e nada vai direto ao cliente final.
 - **Limite único por instância.** `MONITOR_MOVE_THRESHOLD_PCT` vale para todos os clientes e ativos.
 - **Dado de até 60 s.** As cotações vêm do cache de 60 s, e no plano gratuito da brapi o dado do
   provedor já tem cerca de 30 min de atraso.
@@ -287,8 +288,10 @@ o motivo de cada uma:
 
 - **Sem edição nem remoção.** Só ligar e desligar (`PATCH { enabled }`); um AOP criado não muda
   e não sai (conta para o limite de 50); errou, cria outro e desliga o antigo.
-- **Sem entrega externa.** O resultado fica em `aop_run` (e o uso e a auditoria, no billing e no
-  Watchtower); nada é enviado por e-mail, WhatsApp ou webhook (Fase 3).
+- **Entrega externa só das contagens.** O resultado fica em `aop_run` (e o uso e a auditoria, no
+  billing e no Watchtower); o fim de cada disparo pode ir ao webhook ou ao e-mail do tenant como
+  `aop.finished`, só com ids e contagens, nunca a descrição nem o que os agentes responderam
+  ([Notificações](#notificações-ao-tenant-fase-3-entrega-1)).
 - **Sem tela na web.** Os AOPs só existem pela API.
 - **`client_not_found` não vai ao histórico.** `aop_run.client_id` é FK não nula para `client`,
   então um id que não existe (ou sumiu) não gera linha: aparece só no log do worker (contagens) e
@@ -307,6 +310,48 @@ o motivo de cada uma:
   cobra em dobro.
 - **Disparo manual de AOP desligado é 409.** O Python permitia rodar um AOP desligado; aqui é 409
   `aop_disabled` (religue antes).
+
+## Notificações ao tenant (fase 3, entrega 1)
+
+Rotas em `/api/notifications` (fluxo e módulos em
+[ARCHITECTURE.md](ARCHITECTURE.md#19-notificações-ao-tenant-notifications); uso, payload e
+verificação da assinatura no [README](../README.md#notificações-webhook-e-e-mail); desenho no
+[spec](superpowers/specs/2026-11-27-notificacoes-design.md)). Decisões e o motivo de cada uma:
+
+| Tema | Decisão | Motivo (e alternativa descartada) |
+| --- | --- | --- |
+| Destinatário | O tenant (webhook do sistema dele ou e-mail da equipe), nunca o cliente final | Sem e-mail ou telefone de investidor guardado (LGPD) e sem falar de investimento direto com o cliente final; o Python mandava o contato dentro de cada evento, e monitor e AOPs não têm de onde tirá-lo |
+| Transporte | Produtores publicam `notification` no stream `notifications` depois do COMMIT, em melhor esforço; o grupo `notify` grava uma entrega por destino assinante; o worker envia | Outbox na transação do produtor (mais forte, mas mexeria no monitor e nos AOPs e não serve à ação do grafo, que não roda numa transação); a perda possível é a mesma do WebSocket |
+| Idempotência | Único `(destination_id, event_id)` com `ON CONFLICT DO NOTHING`; reivindicação com `FOR UPDATE SKIP LOCKED` e posse de 2 min; `complete` com fencing por `attempts` | Reentrega do stream ou dois workers não enviam a mesma entrega duas vezes; o reenvio por falha é permitido e o receptor deduplica pelo `eventId` |
+| Payload | `{ eventId, type, occurredAt, clientExternalId, data }`, sem `tenantId`, com o `externalId` no lugar do uuid; `action.executed` só com o nome da ação | O tenant conhece os seus `externalId`s; texto dos agentes, descrição do AOP e valores da proposta não saem do servidor |
+| Segredo | `whsec_` + 32 bytes aleatórios, devolvido só no POST e no `rotate-secret`, guardado com AES-256-GCM sob `NOTIFICATIONS_ENCRYPTION_KEY` | Segredo legível depois de criado (API ou log) seria um vazamento à espera; o receptor precisa dele em claro para verificar o HMAC, então hash não serve |
+| Assinatura | `X-Carina-Signature: v1=<hex HMAC-SHA256(segredo, "<ts>.<corpo>")>` com `X-Carina-Timestamp`; janela de 5 min sugerida ao receptor | O timestamp dentro do HMAC impede reaproveitar uma requisição velha; o `v1=` deixa trocar o esquema depois |
+| SSRF | Todo IP resolvido precisa ser público, checado na criação (422, mensagem fixa, também para erro de DNS) e a cada envio, com o IP fixado na conexão; sem redirecionamento; 10 s; 64 KB | Checar só na criação deixaria o DNS rebinding passar; um só IP privado entre vários recusa; a mensagem fixa não ecoa o endereço interno |
+| `http:` e redes privadas | `http:` só fora de produção; `NOTIFY_ALLOW_PRIVATE_NETWORKS=true` recusada no boot em produção | Os testes e2e usam um receptor local; em produção nunca |
+| Tentativas | 1 min, 5 min, 30 min e 2 h; `failed` na 5ª; 3xx e outro 4xx falham na hora; `pending` com mais de 24 h → `expired`; entregas de mais de 30 dias apagadas | Um destino fora do ar não trava os outros (concorrência 5, teto de 100 por volta) e alertas velhos não são despejados depois de uma suspensão |
+| Limites | 10 destinos por tenant (sob lock consultivo), 1 a 3 eventos, 1 a 5 e-mails, nome até 120, URL até 2048 | Limites nossos, para a lista e o custo por evento terem teto |
+| PATCH | Só `enabled`, `events` e `name`; `url`, `emails`, `kind` ou qualquer outra chave → 422 | Como no AOP, quem muda o endereço cria outro destino (e outro segredo); recusar a chave desconhecida evita o cliente achar que mudou |
+| Teste | `POST :id/test` grava direto um `ping` (`data = {}`) só para esse destino, mesmo que ele não o assine; 1 por destino por minuto, conferido com a linha do destino travada → 409 `test_too_soon` com `Retry-After` | Validar um destino sem esperar um evento real; o `ping` nunca passa pelo stream; a trava serializa dois testes simultâneos |
+| Escopo e cobrança | Escopo novo `notifications:manage` (seed só na chave de demo, sem backfill); nada é cobrado | Como `aops:manage`; é a entrega de algo que já foi cobrado |
+| `NOTIFY_MODE` | `mock` padrão fora de produção (coletor em memória), obrigatória em produção | Como `LLM_MODE` e `MARKET_MODE`: produção nunca cai em mock sem querer |
+
+### Limitações das notificações
+
+- **Sem WhatsApp.** Fica para a entrega 2.
+- **URL e e-mails não mudam.** Crie outro destino e remova o antigo.
+- **Sem reenvio manual.** Uma entrega `failed` não pode ser reenviada pela API.
+- **Sem tela na web.** Os destinos e o histórico só existem pela API.
+- **Perda possível entre o COMMIT e a publicação.** Se o processo cai depois de gravar o alerta (ou
+  a execução do AOP, ou a ação) e antes de publicar no stream, a notificação não sai; é a mesma
+  perda possível do WebSocket. Eventos no formato antigo e os publicados antes de o grupo `notify`
+  existir são ignorados (o grupo nasce em `$`).
+- **Reenvio por falha.** Uma falha de rede depois de o receptor processar pode reenviar o mesmo
+  evento: o receptor deduplica pelo `eventId`.
+- **Chave de cifra da demo é pública.** O `docker-compose.yml` traz uma
+  `NOTIFICATIONS_ENCRYPTION_KEY` padrão que está neste repositório; qualquer uso real precisa definir
+  a sua (`openssl rand -base64 32`). Trocar a chave torna ilegíveis os segredos já gravados (os
+  envios falham com `config_missing` até o `rotate-secret`).
+- **Texto do e-mail fixo.** Sem template configurável nem HTML.
 
 ## Garantias provadas por testes
 
@@ -404,6 +449,13 @@ Postgres e Redis reais (no CI, `pgvector/pgvector:pg17` e `redis:7-alpine`), con
 | **AOPs: agenda em São Paulo**: `previousFire` confere com o Python (UTC↔São Paulo), 23h de São Paulo continua no dia certo, e a varredura de 40 dias é monotônica | [`schedule.spec.ts`](../apps/api/src/modules/aops/schedule.spec.ts) ("23h de São Paulo já é o dia seguinte em UTC: o disparo continua no dia de São Paulo", "varrendo 40 dias de 15 em 15 min: o disparo é monotônico, no máximo 24h atrás e muda uma vez por dia") |
 | **AOPs: compilador não confiável**: normaliza a saída do modelo (descarta inválidos e executor, corta em 3), cai na heurística e, sem agentes, recusa | [`compiler.spec.ts`](../apps/api/src/modules/aops/compiler.spec.ts) ("normaliza a saída do modelo: descarta inválidos e executor, mapeia, dedupa, ordena e corta em 3", "modelo falha: usa a heurística", "sem agentes (modelo e heurística): ValidationError com a lista de agentes") |
 | **AOPs: RLS e limite**: o tenant B não lê nem grava `aop_run` de A; o 51º AOP é recusado; criações simultâneas respeitam o limite | [`aops.int.spec.ts`](../apps/api/test/aops/aops.int.spec.ts) ("aop_run sob RLS: B não lê nem grava execução no AOP ou cliente de A", "51º AOP → ValidationError", "criações simultâneas com 49 gravados: só uma entra (limite atômico)") |
+| **Notificações: escopo e CRUD**: sem `notifications:manage` → 403; webhook criado com `secret` que nenhum GET devolve; email sem `secret`; 11º → 422; PATCH só de `enabled`/`events`/`name` (url, emails, kind ou chave extra → 422); DELETE leva as entregas; `rotate-secret` devolve outro segredo (email → 422); destino de outro tenant → 404 em todas as rotas | [`notifications.e2e.spec.ts`](../apps/api/test/notifications/notifications.e2e.spec.ts) ("sem notifications:manage → 403…", "cria webhook (201) com `secret`…", "11º destino do tenant → 422", "PATCH muda events/enabled/name…", "DELETE → 204…", "rotate-secret devolve outro segredo…", "destino de outro tenant (ou id malformado) → 404 em todas as rotas") |
+| **Notificações: SSRF na criação**: loopback, `::1`, metadados de nuvem, rede privada e host que não resolve → 422 com mensagem fixa, nada gravado; `http:` recusado em produção | [`notifications.e2e.spec.ts`](../apps/api/test/notifications/notifications.e2e.spec.ts) ("URL que resolve para endereço interno → 422…"); [`notifications.controller.spec.ts`](../apps/api/src/modules/notifications/notifications.controller.spec.ts) ("em produção, http: é recusado (422)…") |
+| **Notificações: SSRF no envio**: DNS que passa a apontar para endereço interno → `blocked_address` sem conexão; conexão no IP validado; 302 para `169.254.169.254` não é seguido; host com um IP público e um privado é recusado | [`webhook.channel.spec.ts`](../apps/api/src/modules/notifications/channels/webhook.channel.spec.ts) ("lookup que devolve 10.0.0.1 no envio…", "conecta no endereço validado sem nova resolução…", "302 para 169.254.169.254…"); [`address-guard.spec.ts`](../apps/api/src/modules/notifications/address-guard.spec.ts) ("host com um A público e um privado → BlockedAddressError") |
+| **Notificações: teste e assinatura**: `test` → 202 e o receptor local recebe o `ping` com assinatura válida pelo segredo da criação; o segundo no minuto → 409 `test_too_soon` com `Retry-After` | [`notifications.e2e.spec.ts`](../apps/api/test/notifications/notifications.e2e.spec.ts) ("test → 202 e o receptor local recebe o ping…", "segundo test no mesmo minuto → 409…"); [`signature.spec.ts`](../apps/api/src/modules/notifications/signature.spec.ts) |
+| **Notificações: entrega**: uma entrega por destino assinante, sem duplicar na reentrega; tenant suspenso não enfileira; retry e 5ª tentativa; falha definitiva; destino desligado; expiração de 24 h; um destino falho não derruba os outros e os logs não levam URL, e-mail nem segredo | [`delivery.int.spec.ts`](../apps/api/test/notifications/delivery.int.spec.ts); [`notifications.int.spec.ts`](../apps/api/test/notifications/notifications.int.spec.ts) ("dois claimDue concorrentes não pegam a mesma linha", "complete com posse vencida não sobrescreve…") |
+| **Notificações: listagem de entregas** sem payload, mais novas primeiro, filtro por destino e status, cursor | [`notifications.e2e.spec.ts`](../apps/api/test/notifications/notifications.e2e.spec.ts) ("listagem de entregas: sem payload…") |
+| **Chave de demo tem `notifications:manage`** | [`seed.int.spec.ts`](../apps/api/test/seed/seed.int.spec.ts) ("chave de demo tem notifications:manage") |
 | **Chave de demo tem `aops:manage`** e o seed reescopa chave existente | [`seed.int.spec.ts`](../apps/api/test/seed/seed.int.spec.ts) ("chave de demo tem aops:manage", "rodar o seed de novo reescopa uma chave existente (banco semeado antes ganha market:read, eval:run, builder:run e aops:manage)") |
 
 ## Como rodar os testes
@@ -499,6 +551,10 @@ Esta é uma demo de portfólio, não um serviço pronto para produção. Pontos 
 - **CSP do web**: `connect-src 'self'`. Pela CSP Level 3, `'self'` cobre o `ws:`/`wss:` da mesma
   origem; verificamos isso no Chromium. Um navegador antigo que não siga a CSP3 bloquearia o
   WebSocket.
+- **Notificações.** O webhook só alcança endereços públicos (checado na criação e a cada envio,
+  com o IP fixado na conexão e sem seguir redirecionamento); `NOTIFY_ALLOW_PRIVATE_NETWORKS` é
+  recusada em produção. A `NOTIFICATIONS_ENCRYPTION_KEY` padrão do `docker-compose.yml` é **pública**
+  (está neste repositório) e serve só para a demo: defina a sua em qualquer uso real.
 - O papel de runtime (`carina_app`) não tem `BYPASSRLS` e não lê `api_key`. A autenticação passa
   por funções `SECURITY DEFINER` com `search_path` fixo.
 
@@ -547,7 +603,7 @@ O que **não** está feito ou tem limite conhecido na fase 1:
   enquanto as outras rotas usam o `externalId`.
 - **Turno que termina depois de o cliente desconectar** é cobrado, mas a resposta não pode ser
   recuperada pela API.
-- **Streams sem `MAXLEN`.** `jobs`, `inbox.events` e as DLQs crescem sem limite.
+- **Streams sem `MAXLEN`.** `jobs`, `inbox.events`, `notifications` e as DLQs crescem sem limite.
 - **Atualização após aprovar.** Na UI, o painel de uso só se atualiza no fim de um turno de chat
   ou pelo botão "Atualizar", não quando chega `approval_executed`.
 - **Uma instância só foi exercitada na demo.** Réplicas são seguras por desenho e por teste

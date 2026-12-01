@@ -13,7 +13,7 @@ antiga está em `legacy/python`.
 | Processo | Entrada | O que roda |
 | --- | --- | --- |
 | `api` | `apps/api/src/main.ts` → `createApiApp()` | REST (`/api/*`), WebSocket do chat (`/ws/chat`, mesma porta), `InboxBroadcast`. Com `WORKERS_ENABLED !== "false"`, também os workers (útil em desenvolvimento, um processo só) |
-| `worker` | `apps/api/src/main.worker.ts` → `createWorkerContext()` | `SyncWorker` (grupo `sync` em `jobs`), `ResumeWorker` (grupo `resumers` em `jobs`), `ImportWorker` (grupo `imports` em `jobs`), `ReconciliationJob` (timer de 60 s com lock Redis), `ImportCleanupJob` (timer de 5 min com lock Redis) e `MonitorJob` (timer de 10 min, só no pregão, com lock Redis; ver [§15](#15-monitor-de-carteira-monitor)) e `AopJob` (agenda a cada `AOP_TICK_MS` com lock Redis e consumidor do grupo `aops` em `jobs`; ver [§18](#18-procedimentos-agendados-aops)). Força `WORKERS_ENABLED=true` e não abre porta |
+| `worker` | `apps/api/src/main.worker.ts` → `createWorkerContext()` | `SyncWorker` (grupo `sync` em `jobs`), `ResumeWorker` (grupo `resumers` em `jobs`), `ImportWorker` (grupo `imports` em `jobs`), `ReconciliationJob` (timer de 60 s com lock Redis), `ImportCleanupJob` (timer de 5 min com lock Redis) e `MonitorJob` (timer de 10 min, só no pregão, com lock Redis; ver [§15](#15-monitor-de-carteira-monitor)) e `AopJob` (agenda a cada `AOP_TICK_MS` com lock Redis e consumidor do grupo `aops` em `jobs`; ver [§18](#18-procedimentos-agendados-aops)) e `NotificationJob` (envio a cada `NOTIFY_TICK_MS` com lock Redis e consumidor do grupo `notify` em `notifications`; ver [§19](#19-notificações-ao-tenant-notifications)). Força `WORKERS_ENABLED=true` e não abre porta |
 | `migrate` | `prisma migrate deploy` (imagem `migrate`) | Migrações 0001–0009, escritas à mão, como `carina_migrator`. Roda uma vez |
 | `seed` | `node dist/seed/seed.js` | Tenant `demo` (id fixo), duas chaves e três clientes sintéticos já sincronizados. Idempotente |
 | `web` | nginx (`apps/web/nginx.conf`) | SPA do Vite, proxy de `/api` e `/ws` para `api:3000`, cabeçalhos de segurança e CSP |
@@ -382,7 +382,7 @@ worker: consome import.requested → UPDATE status queued→parsing (claim atôm
 | --- | --- | --- |
 | `jobs` | decisão e reconciliação (`resume`), ingestão (`data.ingested`), upload de importação (`import.requested`) | grupos `resumers` (ResumeWorker), `sync` (SyncWorker) e `imports` (ImportWorker) |
 | `inbox.events` | inbox (`approval.created`, `approval.executed`), importação (`import.progress`, `import.finished`), monitor (`monitor.alert`) | `InboxBroadcast` (tail, sem grupo) |
-| `notifications` | — (contrato pronto para a fase 3) | — |
+| `notifications` | monitor (`notification` `monitor.alert`), AOPs (`aop.finished`), grafo (`action.executed`), todos depois do COMMIT e em melhor esforço | grupo `notify` (`NotificationEnqueuer`, no `NotificationJob`), criado em `$` |
 
 - O consumo usa `XREADGROUP BLOCK 5000`, com `XACK` só depois do sucesso.
 - O reclaim pega mensagens paradas há 60 s (`XAUTOCLAIM`). Depois de 5 entregas, a mensagem vai
@@ -426,6 +426,10 @@ Todas as variáveis estão documentadas em [`.env.example`](../.env.example) e v
   `MARKET_MONITOR_MAX_CALLS_PER_MIN`;
 - `MONITOR_INTERVAL_MS`, `MONITOR_MAX_SYMBOLS_PER_TICK` e `MONITOR_MOVE_THRESHOLD_PCT` (monitor de carteira);
 - `AOP_TICK_MS` (ciclo da agenda dos AOPs; padrão 300 000, mínimo 60 000);
+- `NOTIFY_MODE` (obrigatória em produção), `NOTIFY_TICK_MS` (padrão 10 000, mínimo 1 000),
+  `NOTIFY_ALLOW_PRIVATE_NETWORKS` (recusada em produção), `NOTIFICATIONS_ENCRYPTION_KEY`
+  (obrigatória em produção) e `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`,
+  `SMTP_PASSWORD`, `SMTP_FROM` (notificações, [§19](#19-notificações-ao-tenant-notifications));
 - `WORKERS_ENABLED`, `WEB_ORIGIN`, `EXECUTION_FEE_PCT` e `APPROVAL_TTL_HOURS` (o rpm vem do
   tenant);
 - `WS_MAX_CONNECTION_MS` e `API_KEY_REVALIDATE_TTL_MS`.
@@ -646,3 +650,62 @@ aop.run_requested (grupo `aops` de `jobs`) → AopRunner.run com o fireAt do ped
 - **Falha por cliente.** Um erro inesperado num cliente (inclusive na busca dele) custa só aquele
   cliente (`error` no resumo, cota devolvida); os seguintes rodam.
 - **LGPD.** Logs só com ids, agentes e contagens (nunca a descrição, o nome nem o externalId).
+
+## 19. Notificações ao tenant (`notifications`)
+
+Webhook assinado e e-mail para o **tenant** (nunca para o cliente final), com os eventos
+`monitor.alert`, `aop.finished` e `action.executed`. Entrega 1 da fase 3 (o WhatsApp é a entrega 2).
+Desenho no [spec](superpowers/specs/2026-11-27-notificacoes-design.md).
+
+```text
+POST   /api/notifications/destinations          → DestinationCreateSchema
+         webhook: checkWebhookUrl (https; http só fora de produção; sem usuário:senha)
+                  → resolvePublic(host) (todo IP público; erro de DNS também) senão 422 fixo
+                  → generateWebhookSecret → seal (AES-256-GCM) → repo.createDestination
+                  (lock consultivo, limite 10 → 422)                 (201 + secret, única vez)
+         email:   repo.createDestination                             (201, sem secret)
+GET    /api/notifications/destinations[/:id]    → repo.list / repo.get    (404 entre tenants)
+PATCH  /api/notifications/destinations/:id      → schema estrito { enabled?, events?, name? }
+                                                  (url, emails, kind ou chave extra → 422)
+DELETE /api/notifications/destinations/:id      → 204 (entregas vão junto, cascade)
+POST   /api/notifications/destinations/:id/rotate-secret → só webhook (email → 422), 200 { secret }
+POST   /api/notifications/destinations/:id/test → lockDestination (FOR UPDATE) → lastTestAt < 60 s?
+                                                  409 test_too_soon + Retry-After
+                                                  → enqueue(ping, data = {}) direto, sem stream (202)
+GET    /api/notifications/deliveries            → ?destinationId&status&cursor&limit (1..50, 20);
+                                                  sem payload, mais novas primeiro
+
+produtor (depois do COMMIT) → `notifications` (evento `notification`, kind + data + occurredAt)
+  → grupo `notify`: NotificationEnqueuer → tenant suspenso? descarta
+    → destinos ligados que assinam o kind → clientExternalId (RLS) → enqueue ON CONFLICT DO NOTHING
+NotificationJob a cada NOTIFY_TICK_MS → lock notify:tick → purgeOld (> 30 dias)
+  → notification_due_tenant_ids() → por tenant: expireStale (> 24 h) → claimDue (20, posse 2 min, COMMIT)
+  → envio (concorrência 5, teto 100 por volta) → complete (fencing por attempts)
+```
+
+- **Escopo e módulos.** As sete rotas exigem `notifications:manage` (sem backfill para chaves
+  existentes; o seed dá o escopo à chave app da demo). O
+  [`NotificationsModule`](../apps/api/src/modules/notifications/notifications.module.ts) traz o
+  controller e importa o `NotificationsCoreModule` (repositório, canais, cifra, enfileirador e job),
+  que o `WorkerModule` importa sozinho. Nada é cobrado.
+- **Dado.** `notification_destination` e `notification_delivery` (migração 0012) sob RLS com FORCE
+  por tenant e CHECKs que espelham o contrato; único `(destination_id, event_id)` (a reentrega do
+  stream não duplica); `notification_due_tenant_ids()` e `notification_purge_old()` são as únicas
+  entradas sem tenant fixado (SECURITY DEFINER).
+- **Payload.** `{ eventId, type, occurredAt, clientExternalId, data }`, igual nos dois canais, sem
+  `tenantId`; `data` é copiado do evento (`action.executed` leva só o nome da ação).
+- **Webhook.** `POST` JSON com `X-Carina-Event-Id`, `X-Carina-Timestamp` e
+  `X-Carina-Signature: v1=<hex HMAC-SHA256(segredo, "<ts>.<corpo>")>`. A cada envio o host é
+  resolvido de novo, todo IP precisa ser público, e a conexão vai ao IP validado (o `lookup` da
+  requisição o devolve: sem DNS rebinding); sem redirecionamento (3xx → `http_4xx`), timeout de 10 s
+  e no máximo 64 KB da resposta lidos. O segredo fica selado no banco e só é aberto na hora do envio.
+- **E-mail.** `nodemailer`, texto puro em português, um modelo por tipo, todos os endereços em `To`;
+  sem `SMTP_HOST` → `failed/config_missing`; STARTTLS exigido quando há usuário.
+- **Tentativas.** 2xx → `sent`; retentável (timeout, rede, 5xx, 408, 429, SMTP 4xx) → nova tentativa
+  em 1 min, 5 min, 30 min e 2 h, `failed` na 5ª; definitivo (outro 4xx, 3xx, `blocked_address`,
+  `config_missing`, SMTP 5xx) → `failed`. Destino desligado depois de enfileirar →
+  `failed/destination_disabled`; `pending` com mais de 24 h → `failed/expired`.
+- **`NOTIFY_MODE=mock`** (padrão fora de produção): os canais não abrem conexão e registram o envio
+  num coletor em memória.
+- **Logs.** Só ids, tipos, códigos e o host do webhook; nunca a URL completa, e-mails, segredo ou
+  payload.

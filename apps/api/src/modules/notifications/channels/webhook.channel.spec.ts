@@ -192,4 +192,33 @@ describe("WebhookChannel", () => {
     const t = { kind: "webhook" as const, url: "https://nao-existe.example/x", secret: SECRET };
     expect(await channel.send(t, alertPayload)).toEqual({ outcome: "retry", error: "network" });
   });
+
+  it("DNS que nunca responde → retry/timeout dentro do prazo do envio", async () => {
+    const channel = new WebhookChannel({
+      allowPrivate: false,
+      timeoutMs: 200,
+      lookup: () => new Promise(() => undefined),
+    });
+    const t = { kind: "webhook" as const, url: "https://preso.example/x", secret: SECRET };
+    const started = Date.now();
+    expect(await channel.send(t, alertPayload)).toEqual({ outcome: "retry", error: "timeout" });
+    expect(Date.now() - started).toBeLessThan(1_000);
+  });
+
+  it("o prazo cobre resolução + requisição: DNS lento consome o tempo da resposta", async () => {
+    const { port } = await receiver((_req, res) => {
+      setTimeout(() => res.writeHead(200).end(), 150);
+    });
+    const channel = new WebhookChannel({
+      allowPrivate: true,
+      timeoutMs: 250,
+      lookup: () =>
+        new Promise((resolve) =>
+          setTimeout(() => resolve([{ address: "127.0.0.1", family: 4 }]), 150),
+        ),
+    });
+    const t = { kind: "webhook" as const, url: `http://lento.invalid:${port}/x`, secret: SECRET };
+    // 150 ms de DNS + 150 ms de resposta passam dos 250 ms do prazo total.
+    expect(await channel.send(t, alertPayload)).toEqual({ outcome: "retry", error: "timeout" });
+  });
 });

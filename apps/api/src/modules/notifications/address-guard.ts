@@ -7,7 +7,26 @@ export class BlockedAddressError extends DomainError {
   readonly status = 422;
 }
 
-export type LookupAll = (host: string) => Promise<{ address: string; family: number }[]>;
+/** Prazo do DNS que estourou (resolução sem resposta a tempo). */
+export class DnsTimeoutError extends Error {
+  readonly code = "ETIMEOUT";
+  constructor() {
+    super("A resolução DNS passou do prazo");
+    this.name = "DnsTimeoutError";
+  }
+}
+
+/**
+ * Resolve o host em todos os endereços. O `signal` é abortado quando o prazo de `resolvePublic`
+ * estoura (a resolução deve ser cancelada).
+ */
+export type LookupAll = (
+  host: string,
+  signal?: AbortSignal,
+) => Promise<{ address: string; family: number }[]>;
+
+/** Prazo padrão de `resolvePublic` quando quem chama não dá um. */
+export const DEFAULT_DNS_TIMEOUT_MS = 5_000;
 
 /** Faixas que nunca são destino válido de webhook (privadas, loopback, link-local, reservadas, etc.). */
 const blocked = new BlockList();
@@ -88,25 +107,84 @@ export function checkWebhookUrl(url: string, opts: { allowHttp: boolean }): URL 
   return parsed;
 }
 
-const defaultLookup: LookupAll = async (host) => {
-  const { lookup } = await import("node:dns/promises");
-  return lookup(host, { all: true });
+/** Prazo de cada consulta do c-ares e quantas tentativas por servidor. */
+const RESOLVER_TIMEOUT_MS = 2_000;
+const RESOLVER_TRIES = 2;
+
+/**
+ * Resolução padrão: A e AAAA pelo c-ares (`dns.promises.Resolver`, com prazo e tentativas próprios
+ * e FORA do threadpool do libuv: um DNS preso não ocupa as threads de fs/crypto como o
+ * `getaddrinfo` do `dns.lookup`). Não lê o /etc/hosts; `localhost` e `*.localhost` resolvem para o
+ * loopback sem consulta (RFC 6761). Abortado o `signal`, as consultas são canceladas.
+ */
+const defaultLookup: LookupAll = async (host, signal) => {
+  const name = host.toLowerCase().replace(/\.$/, "");
+  if (name === "localhost" || name.endsWith(".localhost")) {
+    return [
+      { address: "127.0.0.1", family: 4 },
+      { address: "::1", family: 6 },
+    ];
+  }
+  const { Resolver } = await import("node:dns/promises");
+  const resolver = new Resolver({ timeout: RESOLVER_TIMEOUT_MS, tries: RESOLVER_TRIES });
+  const cancel = () => resolver.cancel();
+  signal?.addEventListener("abort", cancel, { once: true });
+  try {
+    const [v4, v6] = await Promise.allSettled([resolver.resolve4(name), resolver.resolve6(name)]);
+    const addrs = [
+      ...(v4.status === "fulfilled" ? v4.value.map((address) => ({ address, family: 4 })) : []),
+      ...(v6.status === "fulfilled" ? v6.value.map((address) => ({ address, family: 6 })) : []),
+    ];
+    if (addrs.length === 0 && v4.status === "rejected") throw v4.reason;
+    return addrs;
+  } finally {
+    signal?.removeEventListener("abort", cancel);
+  }
 };
+
+/** `lookup(host)` com prazo: estourou → aborta o `signal` dado ao lookup e lança DnsTimeoutError. */
+async function lookupWithin(
+  lookup: LookupAll,
+  host: string,
+  timeoutMs: number,
+): Promise<{ address: string; family: number }[]> {
+  const abort = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => {
+        abort.abort();
+        reject(new DnsTimeoutError());
+      },
+      Math.max(0, timeoutMs),
+    );
+  });
+  try {
+    return await Promise.race([lookup(host, abort.signal), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /**
  * Resolve o host e exige que TODO endereço seja público (um só privado recusa). IP literal é
- * checado direto, sem DNS. Devolve o endereço a fixar na conexão (anti-rebinding).
+ * checado direto, sem DNS. Devolve o endereço a fixar na conexão (anti-rebinding). A resolução tem
+ * prazo (`timeoutMs`, padrão 5 s): estourou → DnsTimeoutError.
  */
 export async function resolvePublic(
   host: string,
-  opts: { allowPrivate: boolean; lookup?: LookupAll },
+  opts: { allowPrivate: boolean; lookup?: LookupAll; timeoutMs?: number },
 ): Promise<{ address: string; family: 4 | 6 }> {
   const bare = host.startsWith("[") && host.endsWith("]") ? host.slice(1, -1) : host;
   const literal = isIP(bare);
   const addrs: { address: string; family: number }[] =
     literal !== 0
       ? [{ address: bare, family: literal }]
-      : await (opts.lookup ?? defaultLookup)(bare);
+      : await lookupWithin(
+          opts.lookup ?? defaultLookup,
+          bare,
+          opts.timeoutMs ?? DEFAULT_DNS_TIMEOUT_MS,
+        );
   const first = addrs[0];
   if (first === undefined) throw new BlockedAddressError("O host não resolve para nenhum endereço");
   if (!opts.allowPrivate && !addrs.every((a) => isPublicAddress(a.address))) {

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { ValidationError } from "../../core/errors/domain-errors.js";
 import {
   BlockedAddressError,
+  DnsTimeoutError,
   checkWebhookUrl,
   isPublicAddress,
   resolvePublic,
@@ -122,5 +123,29 @@ describe("resolvePublic", () => {
     await expect(
       resolvePublic("x.com", { allowPrivate: false, lookup: async () => [] }),
     ).rejects.toBeInstanceOf(BlockedAddressError);
+  });
+
+  it("DNS que não responde no prazo → DnsTimeoutError (o lookup recebe o sinal abortado)", async () => {
+    let signal: AbortSignal | undefined;
+    const lookup = (_host: string, s?: AbortSignal) => {
+      signal = s;
+      return new Promise<never>(() => undefined);
+    };
+    const started = Date.now();
+    await expect(
+      resolvePublic("preso.example", { allowPrivate: false, lookup, timeoutMs: 50 }),
+    ).rejects.toBeInstanceOf(DnsTimeoutError);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(signal?.aborted).toBe(true);
+  });
+
+  it("localhost resolve para loopback sem DNS (RFC 6761) e é recusado sem allowPrivate", async () => {
+    await expect(resolvePublic("localhost", { allowPrivate: false })).rejects.toBeInstanceOf(
+      BlockedAddressError,
+    );
+    await expect(resolvePublic("api.localhost", { allowPrivate: true })).resolves.toEqual({
+      address: "127.0.0.1",
+      family: 4,
+    });
   });
 });

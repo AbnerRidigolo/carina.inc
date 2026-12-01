@@ -133,3 +133,31 @@ ocorrer por quantidade.
 
 Nomes internos, formato do cursor, onde mora o catálogo, a forma exata do contador no Redis, e se
 `monthly_quota` some ou vira limite técnico (registrado no relatório).
+
+## 7. Decisões tomadas depois da revisão do design (nossas)
+
+1. **Início da cobrança:** variável `BILLING_START_MONTH` (`YYYY-MM`); padrão: o mês seguinte ao da
+   migração. Não há fatura antes dele (nada retroativo, nenhum mês parcial cobrado). A migração
+   preenche `credits` dos `usage_record` antigos pelo peso da tabela 4.2, só para relatório.
+2. **Teto sem corrida:** reserva atômica (Lua, como o `QuotaService` de hoje) do pior caso do ponto
+   de entrada antes do trabalho — chat e AOP por cliente: 6 créditos; evaluation: 2; backtest: 3;
+   execução: 20 no momento da execução — e acerto para o valor real depois do registro; estorno
+   integral se o trabalho falhar sem registro. Assim o teto nunca é ultrapassado por concorrência.
+3. **Contador no Redis:** chave por tenant e mês; ausente (flush, TTL, deploy no meio do mês) →
+   semeada com `SUM(credits)` do mês no banco via `SET NX` antes da reserva. Bloqueia quando
+   `créditos do mês + reserva > créditos incluídos + floor(teto ÷ preço do excedente)`.
+4. **Definição do teto:** só o excedente de créditos conta; a taxa sobre valor de execução
+   (`fee_brl`) é sempre cobrada e não entra no teto. Teto 0 bloqueia só o excedente (dentro da franquia
+   segue). Mudança de plano ou de teto vale na hora para o mês aberto.
+5. **Quem muda o teto:** chave com escopo `admin` do próprio tenant, de 0 até R$ 1.000.000,00; cada
+   mudança gera evento de auditoria. `NULL` (sem teto) só por seed/SQL.
+6. **Fechamento e RLS:** função SECURITY DEFINER no padrão de `aop_tenant_ids()` para listar
+   tenants com mês a fechar; o fechamento de cada tenant roda sob o tenant (RLS). `invoice` só tem
+   INSERT e SELECT para `carina_app` (sem UPDATE/DELETE): imutável por permissão.
+7. **Virada do mês:** o mês M só é fechado 1 h depois do início de M+1 (no fuso de São Paulo), para
+   registros em voo terminarem.
+8. **Dados:** `data_*` custam 0 crédito e nunca são bloqueados pelo teto; o rate limit por minuto
+   continua valendo.
+9. **`monthly_quota`:** deixa de ser limite de cobrança; continua como limite técnico opcional
+   anti-abuso (0 = sem limite, que já é o padrão), contado em resoluções como hoje.
+10. **Falha:** sem `usage_record`, sem cobrança (como hoje: o registro só acontece no sucesso).

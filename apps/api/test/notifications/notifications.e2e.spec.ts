@@ -147,6 +147,21 @@ describe("Notificações E2E", () => {
     expect(JSON.stringify(listed)).not.toContain(must(created.secret));
   });
 
+  it("URL com espaço na frente → 201 com a URL normalizada (nunca 500 pelo CHECK do banco)", async () => {
+    const C = await t.seedTenant({ name: "Notificações URL com espaço" });
+    const res = await post(BASE, webhook(` ${receiverUrl}`), C.keys.notify);
+    expect(res.status).toBe(201);
+    expect((res.body as { url: string }).url).toBe(receiverUrl);
+    // No modo estrito (sem redes privadas), o mesmo formato dá 422, nunca 500.
+    const strictRes = await post(
+      BASE,
+      webhook(" https://example.com/hook"),
+      C.keys.notify,
+      strictServer,
+    );
+    expect([201, 422]).toContain(strictRes.status);
+  });
+
   it("cria email (201) sem `secret`", async () => {
     const created = await create(A, email());
     expect(created.kind).toBe("email");

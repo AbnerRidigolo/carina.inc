@@ -123,6 +123,14 @@ describe("DestinationCreateSchema", () => {
     expect(DestinationCreateSchema.safeParse({ ...wh, url: limite }).success).toBe(true);
   });
 
+  it("url com espaços nas pontas é aparada (e a checagem de usuário:senha vale do mesmo jeito)", () => {
+    const parsed = DestinationCreateSchema.parse({ ...wh, url: "  https://example.com/hook\n" });
+    expect(parsed.kind === "webhook" && parsed.url).toBe("https://example.com/hook");
+    expect(
+      DestinationCreateSchema.safeParse({ ...wh, url: " https://u:p@example.com/" }).success,
+    ).toBe(false);
+  });
+
   it("email exige 1..5 endereços válidos", () => {
     expect(DestinationCreateSchema.safeParse(em).success).toBe(true);
     expect(DestinationCreateSchema.safeParse({ ...em, emails: [] }).success).toBe(false);

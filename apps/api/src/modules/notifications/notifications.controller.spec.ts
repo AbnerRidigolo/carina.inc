@@ -93,3 +93,53 @@ describe("NotificationsController.create (prazo do DNS)", () => {
     }
   });
 });
+
+describe("NotificationsController.create (URL normalizada)", () => {
+  it("grava a URL normalizada (URL.href), nunca o texto cru com espaço ou maiúsculas no host", async () => {
+    const tx = vi.fn((fn: (t: unknown) => unknown) => fn({}));
+    const createDestination = vi.fn((_tx: unknown, input: { url?: string }) =>
+      Promise.resolve({
+        id: "11111111-1111-4111-8111-111111111111",
+        kind: "webhook",
+        name: "x",
+        url: input.url ?? null,
+        emails: null,
+        events: ["monitor.alert"],
+        enabled: true,
+        createdAt: new Date(0).toISOString(),
+      }),
+    );
+    const c = new NotificationsController(
+      { NODE_ENV: "test", NOTIFY_ALLOW_PRIVATE_NETWORKS: false },
+      { tx } as unknown as TenantPrismaService,
+      { createDestination } as unknown as NotificationsRepository,
+      { seal: (s: string) => `selado:${s}` },
+      () => Date.now(),
+      () => Promise.resolve([{ address: "93.184.216.34", family: 4 }]),
+    );
+    const created = await c.create(tenant, webhook(" https://EXAMPLE.com/hook?a=1 "));
+    expect(createDestination).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ url: "https://example.com/hook?a=1" }),
+    );
+    expect(created.url).toBe("https://example.com/hook?a=1");
+  });
+
+  it("URL que passa de 2048 depois de normalizada → 422, sem gravar", async () => {
+    const tx = vi.fn();
+    const c = new NotificationsController(
+      { NODE_ENV: "test", NOTIFY_ALLOW_PRIVATE_NETWORKS: false },
+      { tx } as unknown as TenantPrismaService,
+      { createDestination: vi.fn() } as unknown as NotificationsRepository,
+      { seal: (s: string) => `selado:${s}` },
+      () => Date.now(),
+      () => Promise.resolve([{ address: "93.184.216.34", family: 4 }]),
+    );
+    // "é" vira "%C3%A9" no href: 1000 caracteres crus viram 6000.
+    const err = await c
+      .create(tenant, webhook(`https://example.com/${"é".repeat(1000)}`))
+      .catch((e) => e);
+    expect(err).toBeInstanceOf(ValidationError);
+    expect(tx).not.toHaveBeenCalled();
+  });
+});

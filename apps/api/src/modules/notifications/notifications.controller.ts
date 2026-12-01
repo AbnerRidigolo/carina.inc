@@ -49,6 +49,8 @@ export const MAX_DELIVERIES_LIMIT = 50;
 export const TEST_WINDOW_MS = 60_000;
 /** Resposta fixa para endereço bloqueado ou erro de DNS: nunca ecoa o IP resolvido. */
 export const BLOCKED_HOST_MESSAGE = "O host do webhook não resolve para um endereço público";
+/** Tamanho máximo da URL gravada (o CHECK de 0012 e o schema compartilhado). */
+const WEBHOOK_URL_MAX = 2048;
 /** Prazo da resolução DNS ao criar um webhook; estourou → o mesmo 422 de mensagem fixa. */
 export const CREATE_DNS_TIMEOUT_MS = 5_000;
 
@@ -130,7 +132,16 @@ export class NotificationsController {
       return created;
     }
 
-    const url = checkWebhookUrl(body.url, { allowHttp: this.env.NODE_ENV !== "production" });
+    // Grava-se a forma normalizada (`URL.href`: sem espaços nas pontas, host em minúsculas, path
+    // codificado), a mesma que o envio usa; o texto cru nunca chega ao banco.
+    const url = checkWebhookUrl(body.url.trim(), {
+      allowHttp: this.env.NODE_ENV !== "production",
+    });
+    if (url.href.length > WEBHOOK_URL_MAX) {
+      throw new ValidationError(
+        `A URL do webhook passa de ${String(WEBHOOK_URL_MAX)} caracteres depois de normalizada`,
+      );
+    }
     try {
       await resolvePublic(url.hostname, {
         allowPrivate: this.env.NOTIFY_ALLOW_PRIVATE_NETWORKS,
@@ -148,7 +159,7 @@ export class NotificationsController {
       this.repo.createDestination(tx, {
         kind: "webhook",
         name: body.name,
-        url: body.url,
+        url: url.href,
         secretSealed: this.box.seal(secret),
         events: body.events,
       }),

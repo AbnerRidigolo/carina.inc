@@ -69,8 +69,9 @@ vira estruturado: `kind` ∈ `monitor.alert | aop.finished | action.executed` e 
   pelos agentes). Decisão nossa. A publicação que já existe em `graph.ts` passa ao formato novo.
 
 O evento ganha `occurredAt` (ISO), porque o `streamBase` não tem horário. Eventos no formato antigo
-(`kind` + `text`) que já estejam no stream são descartados pelo consumidor com log, sem DLQ; o grupo
-`notify` é criado a partir do fim do stream (`$`), sem reprocessar o histórico. Decisão nossa.
+(`kind` + `text`) não passam na validação do `StreamsService` e vão para `notifications.dlq` (sem
+efeito: nenhuma entrega é gravada; na prática nem chegam ao grupo, que é criado a partir do fim do
+stream, `$`, sem reprocessar o histórico). Decisão nossa.
 
 ### 4.2 Payload entregue
 Igual nos dois canais (o e-mail o formata em texto):
@@ -94,13 +95,16 @@ seus `externalId`s, não os nossos uuids. O consumidor resolve o `externalId` so
 - Função SECURITY DEFINER `notification_due_tenant_ids()` (padrão de `aop_tenant_ids()`): tenants com
   entrega `pending` vencida, sem tenant suspenso.
 - Remover um destino apaga as suas entregas (cascade). Entregas com mais de **30 dias** são apagadas
-  pelo job (decisão nossa).
+  pelo job (decisão nossa). A função do expurgo nunca apaga entrega de 30 dias ou menos, qualquer que
+  seja o corte que a aplicação passe (`LEAST(cutoff, now() - 30 dias)`, migração 0013).
 
 ### 4.4 Segredo do webhook
 - Gerado pelo servidor (32 bytes aleatórios, `whsec_` + base64url) e devolvido **uma única vez** na
   resposta do POST. Guardado cifrado com AES-256-GCM sob `NOTIFICATIONS_ENCRYPTION_KEY` (32 bytes em
   base64; obrigatória com `NODE_ENV=production`; fora de produção, uma chave fixa de dev). Nenhuma rota
-  devolve o segredo depois; `POST /:id/rotate-secret` gera outro e o devolve uma vez.
+  devolve o segredo depois; `POST /:id/rotate-secret` gera outro e o devolve uma vez. A troca vale
+  na hora para os próximos envios, sem período com os dois segredos: uma entrega já em andamento
+  pode chegar assinada com o segredo antigo (e as que falharem voltam assinadas com o novo).
 - Assinatura de cada envio: `X-Carina-Timestamp: <unix s>` e
   `X-Carina-Signature: v1=<hex(HMAC-SHA256(segredo, "<timestamp>.<corpo>"))>`, mais
   `X-Carina-Event-Id`. A documentação explica a verificação e a janela de 5 minutos sugerida ao
@@ -115,8 +119,11 @@ seus `externalId`s, não os nossos uuids. O consumidor resolve o `externalId` so
   `fc00::/7`, `fe80::/10`, `::ffff:` mapeando os anteriores. Checado ao criar (422) e **a cada envio**,
   com o IP fixado na conexão (o `lookup` da requisição devolve o endereço já validado, sem nova
   resolução entre a checagem e o connect: sem DNS rebinding). Falha no envio → `blocked_address`, sem
-  nova tentativa.
-- Sem seguir redirecionamento (3xx conta como `http_4xx`, sem nova tentativa). Timeout de 10 s.
+  nova tentativa. A resolução tem prazo: na criação, 5 s (estourou → o mesmo 422); no envio, cabe nos
+  10 s do envio (estourou → `timeout`, com nova tentativa). A resolução usa o c-ares (fora do
+  threadpool do libuv, sem ler o `/etc/hosts`; `localhost` vai para o loopback, RFC 6761).
+- Sem seguir redirecionamento (3xx conta como `http_4xx`, sem nova tentativa). Timeout de 10 s para
+  resolução + conexão + resposta.
   Corpo da resposta ignorado (lido e descartado até 64 KB).
 - `NOTIFY_ALLOW_PRIVATE_NETWORKS=true` libera os endereços internos **só fora de produção** (testes
   e2e com receptor local); com `NODE_ENV=production`, a configuração é recusada no boot.
@@ -137,11 +144,13 @@ seus `externalId`s, não os nossos uuids. O consumidor resolve o `externalId` so
   `notification_delivery` por destino (`ON CONFLICT DO NOTHING` no único: reentrega do stream não
   duplica). `next_attempt_at = now()`.
 - **Enviar** (`NotificationJob` no worker, padrão do `MonitorJob`/`AopJob`): a cada `NOTIFY_TICK_MS`
-  (padrão 10 000, mínimo 1 000), lock `notify:tick`; tenants por `notification_due_tenant_ids()`; por
-  tenant, reivindica até 20 vencidas com `FOR UPDATE SKIP LOCKED`, grava `attempts + 1` e
-  `next_attempt_at = now() + 2 min` (prazo de posse: se o worker morrer, outra volta pega) e faz
-  COMMIT antes de enviar; envia com concorrência limitada (5); grava o resultado. Teto de 100 envios por
-  volta.
+  (padrão 10 000, mínimo 1 000), lock `notify:tick`; tenants por `notification_due_tenant_ids()`, em
+  ordem sorteada a cada volta; de cada tenant reivindica a parte justa do teto (ceil(100 / N tenants
+  vencidos), no máximo 20) com `FOR UPDATE SKIP LOCKED`, grava `attempts + 1` e
+  `next_attempt_at = now() + 5 min` (prazo de posse: se o worker morrer, outra volta pega; cobre os
+  200 s do pior caso de uma volta) e faz COMMIT antes de enviar; depois envia TODAS as reivindicadas,
+  com os tenants intercalados, por um único pool de 5 envios simultâneos (um destino lento ocupa só
+  os envios das entregas dele); grava o resultado. Teto de 100 envios por volta.
 - **Resultado:** 2xx (ou SMTP aceito) → `sent`. Erro retentável (timeout, rede, 5xx, 408, 429, SMTP
   transitório) → `pending` com espera de 1 min, 5 min, 30 min e 2 h; na 5ª tentativa → `failed`. Erro
   definitivo (outro 4xx, 3xx, `blocked_address`, `config_missing`, SMTP permanente 5xx) → `failed`.

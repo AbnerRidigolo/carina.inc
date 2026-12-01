@@ -158,8 +158,9 @@ export class TenantPrismaService {
 
   /**
    * Apaga as entregas de notificação criadas antes de `cutoff` em TODOS os tenants (inclusive
-   * suspensos) via `notification_purge_old()` (SECURITY DEFINER, migrations/0012). Roda como
-   * carina_app sem contexto de tenant; devolve só a contagem.
+   * suspensos) via `notification_purge_old()` (SECURITY DEFINER, migrations/0012; desde a 0013 o
+   * corte efetivo é LEAST(cutoff, now() - 30 dias): nunca apaga entrega de 30 dias ou menos).
+   * Roda como carina_app sem contexto de tenant; devolve só a contagem.
    */
   async notificationPurgeOld(cutoff: Date): Promise<number> {
     const rows = await this.base.$queryRaw<{ n: number }[]>`

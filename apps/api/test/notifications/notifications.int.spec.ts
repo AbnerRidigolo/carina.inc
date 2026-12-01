@@ -867,6 +867,12 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
     expect(await countOf("notification_delivery", t, "event_id = $1", [recent])).toBe(1);
     expect(await repo.purgeOld(now)).toBe(0);
 
+    // O carina_app não manda no corte: um corte de agora (ou do futuro) ainda respeita os 30 dias
+    // (a função usa LEAST(cutoff, now() - 30 dias)), então a de 29 dias fica.
+    expect(await db.notificationPurgeOld(new Date())).toBe(0);
+    expect(await db.notificationPurgeOld(new Date(now.getTime() + 365 * day))).toBe(0);
+    expect(await countOf("notification_delivery", t, "event_id = $1", [recent])).toBe(1);
+
     // Endurecimento da função.
     const [fn] = await migratorSql<{ secdef: boolean; owner: string; public_exec: boolean }>(
       `SELECT p.prosecdef AS secdef, pg_get_userbyid(p.proowner) AS owner,
@@ -874,6 +880,12 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
          FROM pg_proc p WHERE p.proname = 'notification_purge_old'`,
     );
     expect(fn).toEqual({ secdef: true, owner: "carina_migrator", public_exec: false });
+    const [cfg] = await migratorSql<{ config: string[] | null; app_exec: boolean }>(
+      `SELECT p.proconfig AS config,
+              has_function_privilege('carina_app', p.oid, 'EXECUTE') AS app_exec
+         FROM pg_proc p WHERE p.proname = 'notification_purge_old'`,
+    );
+    expect(cfg).toEqual({ config: ["search_path=public, pg_temp"], app_exec: true });
   });
 
   it("remover destino apaga entregas", async () => {

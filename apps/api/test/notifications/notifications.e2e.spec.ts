@@ -4,14 +4,17 @@
  * de `enabled`/`events`/`name`, disparo de teste (`ping`, 202, 1 por minuto por destino → 409) e
  * listagem de entregas sem payload.
  *
- * Dois apps: o principal com `NOTIFY_MODE=live` e `NOTIFY_ALLOW_PRIVATE_NETWORKS=true` (o receptor
+ * Três apps: o principal com `NOTIFY_MODE=live` e `NOTIFY_ALLOW_PRIVATE_NETWORKS=true` (o receptor
  * local em 127.0.0.1 é aceito e o envio é de verdade, com a volta do NotificationJob chamada direto
  * pelo teste) e o `estrito`, com a checagem de endereço padrão (recusa endereço interno). Workers
- * desligados nos dois: nada consome o stream `notifications` nem roda o timer.
+ * desligados nos dois: nada consome o stream `notifications` nem roda o timer. O terceiro (`seam`,
+ * no último bloco) liga o consumidor do grupo `notify` à mão (`job.start()`, timer de 1 h) para
+ * provar a costura publicação → enfileiramento → envio.
  *
  * Redis: divide o DB de routes/route-scopes.e2e.spec.ts (SHARED_REDIS_DBS); nenhum dos dois
- * esvazia o DB nem consome grupos. Aqui só se usam o lock `notify:tick` e as chaves de limite dos
- * próprios tenants.
+ * esvazia o DB nem consome grupos do `jobs`. Aqui só se usam o lock `notify:tick`, as chaves de
+ * limite dos próprios tenants e o stream `notifications` (grupo `notify`, eventos só dos próprios
+ * tenants).
  */
 import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type IncomingHttpHeaders, type Server } from "node:http";
@@ -24,9 +27,16 @@ import {
   SecretRotatedSchema,
 } from "@carina/shared";
 import request from "supertest";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type { Redis } from "ioredis";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { REDIS } from "../../src/core/redis/redis.tokens.js";
+import { StreamsService } from "../../src/core/redis/streams.service.js";
+import { MockChannel } from "../../src/modules/notifications/channels/mock.channel.js";
+import { WebhookChannel } from "../../src/modules/notifications/channels/webhook.channel.js";
 import { NotificationJob } from "../../src/modules/notifications/notification.job.js";
 import { NotificationsModule } from "../../src/modules/notifications/notifications.module.js";
+import { NOTIFICATION_CHANNELS } from "../../src/modules/notifications/notifications.tokens.js";
+import { alertPayload, aopPayload } from "../fixtures/notifications/payloads.js";
 import { createTestApp, type SeededTenant, type TestApp } from "../setup/app.js";
 import { migratorSql, must } from "../setup/db.js";
 import { redisDbOf } from "../setup/redis-dbs.js";
@@ -455,5 +465,190 @@ describe("Notificações E2E", () => {
       (await get(`${DELIVERIES}?destinationId=${d1.id}`, A.keys.notify).expect(200)).body,
     );
     expect(fromA.items).toEqual([]);
+  });
+
+  /**
+   * A costura real: o NotificationJob do app (consumidor do grupo `notify` com o StreamsService de
+   * verdade, `startId: "$"`) recebe o que os produtores publicam em `notifications`, o
+   * NotificationEnqueuer grava as entregas e a volta envia: webhook de verdade ao receptor local e
+   * e-mail pelo MockChannel. O timer fica com 1 h (só a volta chamada pelo teste roda).
+   */
+  describe("costura stream → consumidor → volta de envio", () => {
+    let seam: TestApp;
+    let job: NotificationJob;
+    let streams: StreamsService;
+    const mail = new MockChannel();
+    let hook: Server;
+    let hookBase: string;
+    const hooked: { path: string; body: string }[] = [];
+
+    beforeAll(async () => {
+      hook = createServer((req, res) => {
+        const chunks: Buffer[] = [];
+        req.on("data", (c: Buffer) => chunks.push(c));
+        req.on("end", () => {
+          const path = req.url ?? "";
+          hooked.push({ path, body: Buffer.concat(chunks).toString("utf8") });
+          const status = path.startsWith("/500") ? 500 : path.startsWith("/410") ? 410 : 204;
+          res.writeHead(status).end();
+        });
+      });
+      await new Promise<void>((resolve) => hook.listen(0, "127.0.0.1", resolve));
+      hookBase = `http://127.0.0.1:${String((hook.address() as AddressInfo).port)}`;
+      seam = await createTestApp({
+        imports: [NotificationsModule],
+        redisDb: REDIS_DB,
+        env: { NOTIFY_ALLOW_PRIVATE_NETWORKS: "true", NOTIFY_TICK_MS: "3600000" },
+        overrides: [
+          {
+            token: NOTIFICATION_CHANNELS,
+            useValue: { webhook: new WebhookChannel({ allowPrivate: true }), email: mail },
+          },
+        ],
+      });
+      job = seam.app.get(NotificationJob);
+      streams = seam.app.get(StreamsService);
+      const redis = seam.app.get<Redis>(REDIS);
+      job.start();
+      // O grupo nasce em `$`: só o que for publicado depois de ele existir é consumido.
+      await vi.waitFor(
+        async () => {
+          const groups = (await redis.xinfo("GROUPS", "notifications")) as unknown[][];
+          expect(groups.some((g) => g.includes("notify"))).toBe(true);
+        },
+        { timeout: 5000, interval: 50 },
+      );
+    });
+    afterAll(async () => {
+      await job?.stop();
+      await seam?.close();
+      await new Promise<void>((resolve) => hook.close(() => resolve()));
+    });
+
+    const seamPost = (body: unknown, k: string) =>
+      request(seam.app.getHttpServer() as Server_)
+        .post(BASE)
+        .set(auth(k))
+        .send(body as object);
+
+    async function clientOf(tenantId: string, externalId: string): Promise<string> {
+      const id = randomUUID();
+      await migratorSql(
+        `INSERT INTO client (id, tenant_id, external_id) VALUES ($1, $2, $3)`,
+        [id, tenantId, externalId],
+        { tenantId },
+      );
+      return id;
+    }
+
+    const rowsOf = (tenantId: string) =>
+      migratorSql<{
+        event_type: string;
+        status: string;
+        attempts: number;
+        last_error: string | null;
+        last_status_code: number | null;
+        next_attempt_at: Date;
+      }>(
+        `SELECT event_type, status, attempts, last_error, last_status_code, next_attempt_at
+           FROM notification_delivery ORDER BY created_at, id`,
+        [],
+        { tenantId },
+      );
+
+    /** Espera o consumidor gravar `n` entregas do tenant. */
+    const enqueuedFor = (tenantId: string, n: number) =>
+      vi.waitFor(async () => expect(await rowsOf(tenantId)).toHaveLength(n), {
+        timeout: 5000,
+        interval: 50,
+      });
+
+    it("monitor.alert e aop.finished publicados chegam ao webhook e ao e-mail", async () => {
+      const T = await seam.seedTenant({ name: "Notificações costura" });
+      const cli = await clientOf(T.tenantId, "cli-costura");
+      await seamPost(webhook(`${hookBase}/ok`, ["monitor.alert"]), T.keys.notify).expect(201);
+      await seamPost(email(["aop.finished"]), T.keys.notify).expect(201);
+      const alertId = randomUUID();
+      const aopId = randomUUID();
+      await streams.publish("notifications", {
+        eventId: alertId,
+        type: "notification",
+        tenantId: T.tenantId,
+        clientId: cli,
+        occurredAt: new Date().toISOString(),
+        kind: "monitor.alert",
+        data: alertPayload.data as { alert: never },
+      });
+      await streams.publish("notifications", {
+        eventId: aopId,
+        type: "notification",
+        tenantId: T.tenantId,
+        clientId: "",
+        occurredAt: new Date().toISOString(),
+        kind: "aop.finished",
+        data: aopPayload.data as never,
+      });
+      await enqueuedFor(T.tenantId, 2);
+
+      expect(await job.runOnce({ onlyTenants: [T.tenantId] })).toEqual({
+        sent: 2,
+        retried: 0,
+        failed: 0,
+        expired: 0,
+      });
+      const atHook = hooked.filter((h) => h.path === "/ok");
+      expect(atHook).toHaveLength(1);
+      expect(NotificationPayloadSchema.parse(JSON.parse(must(atHook[0]).body))).toMatchObject({
+        eventId: alertId,
+        type: "monitor.alert",
+        clientExternalId: "cli-costura",
+      });
+      const atMail = mail.sent.filter((m) => m.payload.eventId === aopId);
+      expect(atMail).toHaveLength(1);
+      expect(must(atMail[0])).toMatchObject({
+        target: { kind: "email", emails: ["ops@example.com", "risco@example.com"] },
+        payload: { type: "aop.finished", clientExternalId: null },
+      });
+      for (const r of await rowsOf(T.tenantId)) {
+        expect(r).toMatchObject({ status: "sent", attempts: 1, last_error: null });
+      }
+    });
+
+    it("receptor responde 500 → pending, 1 tentativa, próxima em +1 min; 410 → failed/http_4xx", async () => {
+      const T = await seam.seedTenant({ name: "Notificações costura erros" });
+      const cli = await clientOf(T.tenantId, "cli-erros");
+      await seamPost(webhook(`${hookBase}/500`, ["monitor.alert"]), T.keys.notify).expect(201);
+      await seamPost(webhook(`${hookBase}/410`, ["monitor.alert"]), T.keys.notify).expect(201);
+      await streams.publish("notifications", {
+        eventId: randomUUID(),
+        type: "notification",
+        tenantId: T.tenantId,
+        clientId: cli,
+        occurredAt: new Date().toISOString(),
+        kind: "monitor.alert",
+        data: alertPayload.data as { alert: never },
+      });
+      await enqueuedFor(T.tenantId, 2);
+
+      const before = Date.now();
+      expect(await job.runOnce({ onlyTenants: [T.tenantId] })).toEqual({
+        sent: 0,
+        retried: 1,
+        failed: 1,
+        expired: 0,
+      });
+      const after = Date.now();
+      const rows = await rowsOf(T.tenantId);
+      const retried = rows.find((r) => r.last_status_code === 500);
+      expect(retried).toMatchObject({ status: "pending", attempts: 1, last_error: "http_5xx" });
+      const next = must(retried).next_attempt_at.getTime();
+      expect(next).toBeGreaterThanOrEqual(before + 60_000 - 1000);
+      expect(next).toBeLessThanOrEqual(after + 60_000 + 1000);
+      expect(rows.find((r) => r.last_status_code === 410)).toMatchObject({
+        status: "failed",
+        attempts: 1,
+        last_error: "http_4xx",
+      });
+    });
   });
 });

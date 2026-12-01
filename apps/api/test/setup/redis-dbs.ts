@@ -66,8 +66,9 @@ export const REDIS_DBS = {
  *   próprios tenants e as próprias entradas de `notifications` (lidas filtrando pelo tenant).
  * - notifications/notifications.e2e.spec.ts divide com routes/route-scopes.e2e.spec.ts, que só sobe
  *   o AppModule sem workers e enumera rotas; as notificações também sobem sem workers e só usam o
- *   lock `notify:tick` (na volta do job chamada pelo teste) e as chaves de limite dos próprios
- *   tenants.
+ *   lock `notify:tick` (na volta do job chamada pelo teste), as chaves de limite dos próprios
+ *   tenants e, no bloco da costura, o stream `notifications` com o grupo `notify` (não o `jobs`),
+ *   com eventos só dos próprios tenants.
  */
 export const SHARED_REDIS_DBS = {
   int: {

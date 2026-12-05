@@ -679,8 +679,10 @@ produtor (depois do COMMIT) → `notifications` (evento `notification`, kind + d
   → grupo `notify`: NotificationEnqueuer → tenant suspenso? descarta
     → destinos ligados que assinam o kind → clientExternalId (RLS) → enqueue ON CONFLICT DO NOTHING
 NotificationJob a cada NOTIFY_TICK_MS → lock notify:tick → purgeOld (> 30 dias)
-  → notification_due_tenant_ids() → por tenant: expireStale (> 24 h) → claimDue (20, posse 2 min, COMMIT)
-  → envio (concorrência 5, teto 100 por volta) → complete (fencing por attempts)
+  → notification_due_tenant_ids() em ordem sorteada → por tenant: expireStale (> 24 h)
+    → claimDue (parte justa: ceil(100 / N), no máximo 20; posse 5 min; COMMIT)
+  → um pool de 5 envios para todas as reivindicadas, tenants intercalados (teto 100 por volta)
+  → complete (fencing por attempts)
 ```
 
 - **Escopo e módulos.** As sete rotas exigem `notifications:manage` (sem backfill para chaves
@@ -691,14 +693,19 @@ NotificationJob a cada NOTIFY_TICK_MS → lock notify:tick → purgeOld (> 30 di
 - **Dado.** `notification_destination` e `notification_delivery` (migração 0012) sob RLS com FORCE
   por tenant e CHECKs que espelham o contrato; único `(destination_id, event_id)` (a reentrega do
   stream não duplica); `notification_due_tenant_ids()` e `notification_purge_old()` são as únicas
-  entradas sem tenant fixado (SECURITY DEFINER).
+  entradas sem tenant fixado (SECURITY DEFINER). Desde a migração 0013, o expurgo nunca apaga
+  entrega de 30 dias ou menos, qualquer que seja o corte pedido pela aplicação.
 - **Payload.** `{ eventId, type, occurredAt, clientExternalId, data }`, igual nos dois canais, sem
   `tenantId`; `data` é copiado do evento (`action.executed` leva só o nome da ação).
 - **Webhook.** `POST` JSON com `X-Carina-Event-Id`, `X-Carina-Timestamp` e
   `X-Carina-Signature: v1=<hex HMAC-SHA256(segredo, "<ts>.<corpo>")>`. A cada envio o host é
   resolvido de novo, todo IP precisa ser público, e a conexão vai ao IP validado (o `lookup` da
   requisição o devolve: sem DNS rebinding); sem redirecionamento (3xx → `http_4xx`), timeout de 10 s
-  e no máximo 64 KB da resposta lidos. O segredo fica selado no banco e só é aberto na hora do envio.
+  para resolução + requisição (DNS sem resposta → `timeout`) e no máximo 64 KB da resposta lidos. A
+  resolução é pelo c-ares (A e AAAA, fora do threadpool do libuv; `localhost` → loopback); na
+  criação, 5 s de prazo (estourou → 422). A URL gravada é a normalizada (`URL.href`). O segredo fica
+  selado no banco e só é aberto na hora do envio; o `rotate-secret` vale na hora (uma entrega em
+  andamento pode sair com o segredo antigo).
 - **E-mail.** `nodemailer`, texto puro em português, um modelo por tipo, todos os endereços em `To`;
   sem `SMTP_HOST` → `failed/config_missing`; STARTTLS exigido quando há usuário.
 - **Tentativas.** 2xx → `sent`; retentável (timeout, rede, 5xx, 408, 429, SMTP 4xx) → nova tentativa

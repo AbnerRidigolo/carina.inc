@@ -300,7 +300,9 @@ O corpo é igual nos dois canais (o e-mail o formata em texto puro). Sem `tenant
 `X-Carina-Timestamp` (unix, segundos) e `X-Carina-Signature: v1=<hex>`, o HMAC-SHA256 com o
 segredo de `"<timestamp>.<corpo>"`. Verifique sobre o corpo **cru** (antes de qualquer
 `JSON.parse`), em tempo constante e com uma janela de 5 minutos, e deduplique pelo `eventId` (uma
-falha de rede pode reenviar o mesmo evento):
+falha de rede pode reenviar o mesmo evento). O `rotate-secret` vale na hora, sem período com os dois
+segredos: uma entrega que já estava em andamento pode chegar assinada com o segredo antigo. Um
+exemplo de verificação:
 
 ```js
 import { createHmac, timingSafeEqual } from "node:crypto";
@@ -320,7 +322,8 @@ A entrega roda no worker (`NotificationJob`, a cada `NOTIFY_TICK_MS`): 2xx é `s
 5xx, 408 e 429 tentam de novo depois de 1 min, 5 min, 30 min e 2 h (a 5ª falha é `failed`); outro
 4xx, 3xx (redirecionamento não é seguido) e endereço bloqueado falham na hora. Variáveis:
 `NOTIFY_MODE` (`mock` padrão fora de produção, que não envia nada; obrigatória em produção),
-`NOTIFICATIONS_ENCRYPTION_KEY` (cifra do segredo; obrigatória em produção), `SMTP_*` (sem
+`NOTIFICATIONS_ENCRYPTION_KEY` (cifra do segredo; obrigatória em produção, e com `NOTIFY_MODE=live`
+a chave de dev e a pública da demo são recusadas), `SMTP_*` (sem
 `SMTP_HOST`, o e-mail falha com `config_missing`), `NOTIFY_TICK_MS` e
 `NOTIFY_ALLOW_PRIVATE_NETWORKS` (só dev e testes); todas em [.env.example](.env.example).
 Limitações: sem WhatsApp (entrega 2), sem edição de URL ou e-mails, sem reenvio manual de uma

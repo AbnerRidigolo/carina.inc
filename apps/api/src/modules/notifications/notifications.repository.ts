@@ -15,7 +15,8 @@
  * - `complete`: só muda entrega ainda `pending` E com o `attempts` da reivindicação de quem chama
  *   (fencing: um worker cuja posse venceu e foi reivindicada por outro não sobrescreve nada);
  * - `dueTenantIds` e `purgeOld`: únicos pontos sem tenant fixado, via funções SECURITY DEFINER
- *   (`notification_due_tenant_ids()` devolve só ids; `notification_purge_old()` só a contagem).
+ *   (`notification_due_tenant_ids()` devolve só ids; `notification_purge_old()` só a contagem e,
+ *   desde a migração 0013, nunca apaga entrega de 30 dias ou menos, qualquer que seja o corte).
  */
 import type {
   DeliveryErrorCode,

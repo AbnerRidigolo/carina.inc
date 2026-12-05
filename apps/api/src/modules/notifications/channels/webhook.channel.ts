@@ -2,7 +2,12 @@ import { request as httpRequest, type IncomingMessage, type RequestOptions } fro
 import { request as httpsRequest } from "node:https";
 import { isIP, type LookupFunction } from "node:net";
 import type { NotificationPayload } from "@carina/shared";
-import { BlockedAddressError, resolvePublic, type LookupAll } from "../address-guard.js";
+import {
+  BlockedAddressError,
+  DnsTimeoutError,
+  resolvePublic,
+  type LookupAll,
+} from "../address-guard.js";
 import { classifyHttp } from "../retry-policy.js";
 import { signPayload } from "../signature.js";
 import type { ChannelTarget, NotificationChannel, SendResult } from "./channel.js";
@@ -15,7 +20,7 @@ const USER_AGENT = "CARINA-Webhooks/1";
 export type WebhookChannelOptions = {
   /** `NOTIFY_ALLOW_PRIVATE_NETWORKS`: libera endereços internos (só fora de produção). */
   allowPrivate: boolean;
-  /** Prazo total do envio (conexão + resposta). Padrão 10 s; menor nos testes. */
+  /** Prazo total do envio (resolução DNS + conexão + resposta). Padrão 10 s; menor nos testes. */
   timeoutMs?: number;
   /** Resolução DNS usada por `resolvePublic` (injetável nos testes). */
   lookup?: LookupAll;
@@ -25,7 +30,8 @@ export type WebhookChannelOptions = {
  * Webhook assinado. A cada envio o host é resolvido e TODO endereço precisa ser público; a conexão
  * vai ao endereço já validado (o `lookup` da requisição devolve esse IP, sem nova resolução: sem
  * DNS rebinding), com SNI/Host do nome original. Não segue redirecionamento (3xx → `fail/http_4xx`),
- * prazo de 10 s, e lê no máximo 64 KB da resposta antes de descartá-la.
+ * prazo de 10 s para TUDO (resolução + conexão + resposta; estourou → `retry/timeout`), e lê no
+ * máximo 64 KB da resposta antes de descartá-la.
  */
 export class WebhookChannel implements NotificationChannel {
   private readonly timeoutMs: number;
@@ -46,15 +52,18 @@ export class WebhookChannel implements NotificationChannel {
       return { outcome: "fail", error: "config_missing" };
     }
     const host = url.hostname.startsWith("[") ? url.hostname.slice(1, -1) : url.hostname;
+    const deadline = Date.now() + this.timeoutMs;
 
     let pinned: { address: string; family: 4 | 6 };
     try {
       pinned = await resolvePublic(host, {
         allowPrivate: this.opts.allowPrivate,
+        timeoutMs: this.timeoutMs,
         ...(this.opts.lookup !== undefined ? { lookup: this.opts.lookup } : {}),
       });
     } catch (err) {
       if (err instanceof BlockedAddressError) return { outcome: "fail", error: "blocked_address" };
+      if (err instanceof DnsTimeoutError) return { outcome: "retry", error: "timeout" };
       // ENOTFOUND, EAI_AGAIN etc.: o DNS pode voltar, então tenta de novo.
       return { outcome: "retry", error: "network" };
     }
@@ -91,10 +100,16 @@ export class WebhookChannel implements NotificationChannel {
     // SNI e validação do certificado pelo nome original (não pelo IP); IP literal não leva SNI.
     if (https && isIP(host) === 0) options.servername = host;
 
-    return this.post(https, options, body);
+    // O que sobrou do prazo depois da resolução.
+    return this.post(https, options, body, Math.max(1, deadline - Date.now()));
   }
 
-  private post(https: boolean, options: RequestOptions, body: string): Promise<SendResult> {
+  private post(
+    https: boolean,
+    options: RequestOptions,
+    body: string,
+    timeoutMs: number,
+  ): Promise<SendResult> {
     return new Promise<SendResult>((resolve) => {
       let settled = false;
       let fromResponse: SendResult | undefined;
@@ -122,7 +137,7 @@ export class WebhookChannel implements NotificationChannel {
       const timer = setTimeout(() => {
         // Com o status já recebido, o resultado é o dele; o corpo lento só é abandonado.
         finish(fromResponse ?? { outcome: "retry", error: "timeout" });
-      }, this.timeoutMs);
+      }, timeoutMs);
       req.on("error", () => finish(fromResponse ?? { outcome: "retry", error: "network" }));
       req.end(body);
     });

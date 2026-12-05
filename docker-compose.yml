@@ -8,10 +8,12 @@
 #          `inbox.events` por processo HTTP, que repassa aos sockets dele; não é consumidor de grupo).
 # - worker (main.worker.ts, WORKERS_ENABLED forçado a true): SyncWorker (grupo `sync`),
 #          ResumeWorker (grupo `resumers`), ImportWorker (grupo `imports`), AopJob (disparos
-#          manuais dos AOPs pelo grupo `aops`), ReconciliationJob, ImportCleanupJob, MonitorJob e a
-#          agenda do AopJob (timers com lock Redis global por tick; o MonitorJob só cota no pregão
-#          e publica `monitor.alert` em `inbox.events`; a agenda dos AOPs dispara cada horário uma
-#          vez, pelo `last_fire_at`).
+#          manuais dos AOPs pelo grupo `aops`), NotificationJob (grupo `notify` do stream
+#          `notifications`, que grava as entregas, e o envio de webhook/e-mail a cada
+#          NOTIFY_TICK_MS), ReconciliationJob, ImportCleanupJob, MonitorJob e a agenda do AopJob
+#          (timers com lock Redis global por tick; o MonitorJob só cota no pregão e publica
+#          `monitor.alert` em `inbox.events` e em `notifications`; a agenda dos AOPs dispara cada
+#          horário uma vez, pelo `last_fire_at`).
 #   Réplicas extras do worker são seguras (grupos de consumo do Redis + locks), só não são
 #   necessárias para a demo.
 #
@@ -33,9 +35,18 @@ x-runtime-env: &runtime-env
   # Idem: MARKET_MODE é obrigatória em produção (mock por padrão na demo).
   MARKET_MODE: ${MARKET_MODE:-mock}
   # Idem para as notificações: NOTIFY_MODE e a chave de cifra são obrigatórias em produção. A chave
-  # padrão é só da demo local (32 bytes em base64); troque-a em qualquer uso real.
+  # padrão é PÚBLICA, só da demo local (32 bytes em base64); troque-a em qualquer uso real. Com
+  # NOTIFY_MODE=live, a API recusa subir com esta chave.
   NOTIFY_MODE: ${NOTIFY_MODE:-mock}
   NOTIFICATIONS_ENCRYPTION_KEY: ${NOTIFICATIONS_ENCRYPTION_KEY:-Y2FyaW5hLWRlbW8tbm90aWZpY2F0aW9ucy1rZXkhISE=}
+  # E-mail das notificações (só com NOTIFY_MODE=live). Sem SMTP_HOST, as entregas de e-mail falham
+  # com config_missing; SMTP_FROM é obrigatório quando há SMTP_HOST.
+  SMTP_HOST: ${SMTP_HOST:-}
+  SMTP_PORT: ${SMTP_PORT:-}
+  SMTP_SECURE: ${SMTP_SECURE:-}
+  SMTP_USER: ${SMTP_USER:-}
+  SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+  SMTP_FROM: ${SMTP_FROM:-}
   OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
   GROQ_API_KEY: ${GROQ_API_KEY:-}
   NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}

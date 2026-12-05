@@ -17,6 +17,7 @@ import {
   HttpCode,
   Inject,
   Logger,
+  Optional,
   Param,
   Patch,
   Post,
@@ -37,9 +38,9 @@ import { CLOCK, type Clock } from "../limits/clock.js";
 import type { AuthTenant } from "../tenancy/api-key.guard.js";
 import { CurrentTenant } from "../tenancy/current-tenant.decorator.js";
 import { RequireScopes } from "../tenancy/scopes.decorator.js";
-import { checkWebhookUrl, resolvePublic } from "./address-guard.js";
+import { type LookupAll, checkWebhookUrl, resolvePublic } from "./address-guard.js";
 import { NotificationsRepository } from "./notifications.repository.js";
-import { NOTIFICATION_SECRET_BOX } from "./notifications.tokens.js";
+import { NOTIFICATION_SECRET_BOX, NOTIFY_DNS_LOOKUP } from "./notifications.tokens.js";
 import { type SecretBox, generateWebhookSecret } from "./secret-box.js";
 
 export const DEFAULT_DELIVERIES_LIMIT = 20;
@@ -48,6 +49,10 @@ export const MAX_DELIVERIES_LIMIT = 50;
 export const TEST_WINDOW_MS = 60_000;
 /** Resposta fixa para endereço bloqueado ou erro de DNS: nunca ecoa o IP resolvido. */
 export const BLOCKED_HOST_MESSAGE = "O host do webhook não resolve para um endereço público";
+/** Tamanho máximo da URL gravada (o CHECK de 0012 e o schema compartilhado). */
+const WEBHOOK_URL_MAX = 2048;
+/** Prazo da resolução DNS ao criar um webhook; estourou → o mesmo 422 de mensagem fixa. */
+export const CREATE_DNS_TIMEOUT_MS = 5_000;
 
 /**
  * PATCH estrito: só `enabled`, `events` e `name`. URL, e-mails, `kind` ou qualquer outra chave →
@@ -104,6 +109,8 @@ export class NotificationsController {
     @Inject(NotificationsRepository) private readonly repo: NotificationsRepository,
     @Inject(NOTIFICATION_SECRET_BOX) private readonly box: Pick<SecretBox, "seal">,
     @Inject(CLOCK) private readonly clock: Clock,
+    /** Resolução DNS (só os testes trocam; sem ela, a padrão de `resolvePublic`). */
+    @Optional() @Inject(NOTIFY_DNS_LOOKUP) private readonly lookup?: LookupAll,
   ) {}
 
   @Post("destinations")
@@ -125,14 +132,26 @@ export class NotificationsController {
       return created;
     }
 
-    const url = checkWebhookUrl(body.url, { allowHttp: this.env.NODE_ENV !== "production" });
+    // Grava-se a forma normalizada (`URL.href`: sem espaços nas pontas, host em minúsculas, path
+    // codificado), a mesma que o envio usa; o texto cru nunca chega ao banco.
+    const url = checkWebhookUrl(body.url.trim(), {
+      allowHttp: this.env.NODE_ENV !== "production",
+    });
+    if (url.href.length > WEBHOOK_URL_MAX) {
+      throw new ValidationError(
+        `A URL do webhook passa de ${String(WEBHOOK_URL_MAX)} caracteres depois de normalizada`,
+      );
+    }
     try {
       await resolvePublic(url.hostname, {
         allowPrivate: this.env.NOTIFY_ALLOW_PRIVATE_NETWORKS,
+        timeoutMs: CREATE_DNS_TIMEOUT_MS,
+        ...(this.lookup === undefined ? {} : { lookup: this.lookup }),
       });
     } catch {
-      // Endereço não público (BlockedAddressError) ou erro de DNS (ENOTFOUND, EAI_AGAIN…): os dois
-      // são problema do host informado. Mensagem fixa, sem o endereço resolvido.
+      // Endereço não público (BlockedAddressError), erro de DNS (ENOTFOUND, EAI_AGAIN…) ou DNS sem
+      // resposta em 5 s (DnsTimeoutError): todos são problema do host informado. Mensagem fixa, sem
+      // o endereço resolvido.
       throw new ValidationError(BLOCKED_HOST_MESSAGE);
     }
     const secret = generateWebhookSecret();
@@ -140,7 +159,7 @@ export class NotificationsController {
       this.repo.createDestination(tx, {
         kind: "webhook",
         name: body.name,
-        url: body.url,
+        url: url.href,
         secretSealed: this.box.seal(secret),
         events: body.events,
       }),

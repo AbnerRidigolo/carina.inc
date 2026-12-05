@@ -10,8 +10,8 @@
  *      (`{ eventId, type, occurredAt, clientExternalId, data }`, sem `tenantId`). A reentrega do
  *      mesmo evento não duplica: `ON CONFLICT (destination_id, event_id) DO NOTHING`.
  *
- * Outros tipos de evento são confirmados sem efeito; o formato antigo nem chega aqui (o
- * StreamsService manda a entrada que não valida para a DLQ). Erro inesperado (banco fora) sobe:
+ * Outros tipos de evento são confirmados sem efeito; o formato antigo (`kind` + `text`) nem chega
+ * aqui: não passa na validação do StreamsService e vai para `notifications.dlq`, sem efeito nenhum. Erro inesperado (banco fora) sobe:
  * a entrada fica pendente e o XAUTOCLAIM a reentrega.
  */
 import type { NotificationPayload, StreamEvent } from "@carina/shared";

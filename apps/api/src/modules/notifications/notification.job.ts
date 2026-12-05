@@ -3,17 +3,21 @@
  *   1. lock global no Redis (`notify:tick`, com heartbeat): outra réplica com o lock → volta pulada;
  *   2. `purgeOld` (entregas de mais de 30 dias, de todos os tenants), uma vez por volta, fora de
  *      contexto de tenant;
- *   3. tenants por `dueTenantIds()` (SECURITY DEFINER; ignora os suspensos), cada um sob
- *      `TenantContext.run` (RLS): `expireStale` (`pending` de mais de 24 h → `failed/expired`, sem
- *      envio) e `claimDue(…, 20, 120 000)`, CONFIRMADO antes de enviar (a posse de 2 min protege a
- *      entrega se o worker morrer no meio);
- *   4. cada entrega reivindicada, até 5 envios simultâneos e no máximo 100 por volta: destino
- *      desligado → `failed/destination_disabled` sem envio; senão o alvo é montado (o segredo do
- *      webhook só é aberto aqui, na hora do envio) e o canal manda. `sent` → `sent`; `retry` →
- *      `pending` na próxima espera da escada (1 min, 5 min, 30 min, 2 h) ou `failed` na 5ª
- *      tentativa; `fail` → `failed`. O `complete` leva o `attempts` da reivindicação (fencing).
- * Uma exceção do canal conta como `retry/network`; um destino ou tenant que falha é logado e não
- * impede os demais; lock perdido aborta a volta.
+ *   3. tenants por `dueTenantIds()` (SECURITY DEFINER; ignora os suspensos), em ordem SORTEADA a
+ *      cada volta, cada um sob `TenantContext.run` (RLS): `expireStale` (`pending` de mais de 24 h →
+ *      `failed/expired`, sem envio) e `claimDue` da parte justa do teto (ceil(100 / N tenants), no
+ *      máximo 20), CONFIRMADO antes de enviar (a posse de 5 min protege a entrega se o worker morrer
+ *      no meio);
+ *   4. todas as entregas reivindicadas, de todos os tenants e intercaladas, passam por UM pool de 5
+ *      envios simultâneos (no máximo 100 por volta): um destino lento ou fora do ar ocupa só os
+ *      envios das entregas dele, e os outros tenants seguem pelos demais. Destino desligado →
+ *      `failed/destination_disabled` sem envio; senão o alvo é montado (o segredo do webhook só é
+ *      aberto aqui, na hora do envio) e o canal manda. `sent` → `sent`; `retry` → `pending` na
+ *      próxima espera da escada (1 min, 5 min, 30 min, 2 h) ou `failed` na 5ª tentativa; `fail` →
+ *      `failed`. O `complete` leva o `attempts` da reivindicação (fencing).
+ * Uma exceção do canal conta como `retry/network` (logada só com ids e o tipo do erro); um destino
+ * ou tenant que falha é logado e não impede os demais; lock perdido (conferido antes de cada
+ * reivindicação e de cada envio) aborta a volta.
  *
  * Também consome o stream `notifications` (grupo `notify`, `startId: "$"`) com o
  * NotificationEnqueuer, que grava as entregas.
@@ -60,10 +64,13 @@ import type { SecretBox } from "./secret-box.js";
 export const NOTIFY_LOCK_KEY = "notify:tick";
 export const NOTIFY_STREAM = "notifications";
 export const NOTIFY_GROUP = "notify";
-/** Entregas reivindicadas por tenant em cada volta. */
+/** Máximo de entregas reivindicadas por tenant em cada volta (a parte justa pode ser menor). */
 export const NOTIFY_CLAIM_PER_TENANT = 20;
-/** Posse de uma entrega reivindicada. */
-export const NOTIFY_LEASE_MS = 120_000;
+/**
+ * Posse de uma entrega reivindicada. Cobre a volta inteira no pior caso do webhook: 100 entregas
+ * em 5 envios simultâneos de até 10 s cada = 200 s.
+ */
+export const NOTIFY_LEASE_MS = 300_000;
 /** Envios simultâneos. */
 export const NOTIFY_CONCURRENCY = 5;
 /** Teto de entregas por volta (somando os tenants). */
@@ -85,6 +92,33 @@ export interface NotificationTick {
 }
 
 type Outcome = "sent" | "retried" | "failed" | "lost";
+
+/** Cópia embaralhada (Fisher–Yates): a ordem dos tenants muda a cada volta. */
+function shuffled<T>(items: readonly T[]): T[] {
+  const out = [...items];
+  for (let i = out.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const a = out[i] as T;
+    out[i] = out[j] as T;
+    out[j] = a;
+  }
+  return out;
+}
+
+/** Fila única intercalando os tenants: 1º de cada um, depois o 2º de cada um, e assim por diante. */
+function interleaved(
+  groups: readonly { tenantId: string; claimed: readonly ClaimedDelivery[] }[],
+): { tenantId: string; delivery: ClaimedDelivery }[] {
+  const out: { tenantId: string; delivery: ClaimedDelivery }[] = [];
+  const longest = Math.max(0, ...groups.map((g) => g.claimed.length));
+  for (let i = 0; i < longest; i++) {
+    for (const g of groups) {
+      const delivery = g.claimed[i];
+      if (delivery !== undefined) out.push({ tenantId: g.tenantId, delivery });
+    }
+  }
+  return out;
+}
 
 /** Só o host do webhook vai para log (nunca caminho, query ou credencial). */
 function hostOf(url: string | null): string | undefined {
@@ -190,7 +224,17 @@ export class NotificationJob
 
       const only = opts.onlyTenants?.map((id) => id.toLowerCase());
       const found = await this.repo.dueTenantIds();
-      const tenantIds = only ? found.filter((id) => only.includes(id.toLowerCase())) : found;
+      const tenantIds = shuffled(
+        only ? found.filter((id) => only.includes(id.toLowerCase())) : found,
+      );
+      // Parte justa do teto: com N tenants vencidos, cada um reivindica até ceil(100 / N) (no
+      // máximo 20). A ordem é sorteada a cada volta, então, com mais de 100 tenants, quem fica de
+      // fora numa volta não fica sempre.
+      const share = Math.min(
+        NOTIFY_CLAIM_PER_TENANT,
+        Math.ceil(NOTIFY_MAX_PER_TICK / Math.max(1, tenantIds.length)),
+      );
+      const claimedByTenant: { tenantId: string; claimed: ClaimedDelivery[] }[] = [];
       let budget = NOTIFY_MAX_PER_TICK;
       for (const tenantId of tenantIds) {
         if (budget <= 0) break;
@@ -199,25 +243,21 @@ export class NotificationJob
           const claimed = await TenantContext.run({ tenantId }, async () => {
             tick.expired += await this.db.tx((tx) => this.repo.expireStale(tx, now));
             return this.db.tx((tx) =>
-              this.repo.claimDue(
-                tx,
-                now,
-                Math.min(NOTIFY_CLAIM_PER_TENANT, budget),
-                NOTIFY_LEASE_MS,
-              ),
+              this.repo.claimDue(tx, now, Math.min(share, budget), NOTIFY_LEASE_MS),
             );
           });
           budget -= claimed.length;
-          await this.deliverAll(tenantId, claimed, lock, tick);
+          if (claimed.length > 0) claimedByTenant.push({ tenantId, claimed });
         } catch (err) {
           if (err instanceof LockLostError) throw err;
           this.logger.error({
-            msg: "Envio das notificações falhou para o tenant",
+            msg: "Reivindicação das notificações falhou para o tenant",
             ...errorFields(err),
             tenantId,
           });
         }
       }
+      await this.deliverAll(interleaved(claimedByTenant), lock, tick);
       if (tick.sent + tick.retried + tick.failed + tick.expired > 0) {
         this.logger.info({ msg: "Volta de envio das notificações", ...tick });
       }
@@ -227,29 +267,41 @@ export class NotificationJob
     }
   }
 
-  /** Envia as entregas reivindicadas do tenant, até `NOTIFY_CONCURRENCY` ao mesmo tempo. */
+  /**
+   * Envia TODAS as entregas reivindicadas na volta por um único pool de `NOTIFY_CONCURRENCY`
+   * envios, com os tenants intercalados: um destino lento ocupa no máximo um envio por vez de cada
+   * entrega dele, e os outros tenants seguem pelos demais. Cada envio roda sob o próprio
+   * `TenantContext.run`. O lock é conferido antes de cada envio: perdido, nenhum envio novo começa,
+   * os que já estão em andamento terminam e a volta lança `LockLostError`.
+   */
   private async deliverAll(
-    tenantId: string,
-    claimed: readonly ClaimedDelivery[],
+    queue: readonly { tenantId: string; delivery: ClaimedDelivery }[],
     lock: Pick<LockHandle, "assertHeld">,
     tick: NotificationTick,
   ): Promise<void> {
-    if (claimed.length === 0) return;
-    await lock.assertHeld();
+    if (queue.length === 0) return;
     let next = 0;
+    let lost: unknown;
     const worker = async () => {
-      while (next < claimed.length) {
-        const delivery = claimed[next++];
-        if (delivery === undefined) break;
-        const outcome = await TenantContext.run({ tenantId }, () =>
-          this.deliverOne(tenantId, delivery),
+      while (lost === undefined && next < queue.length) {
+        const item = queue[next++];
+        if (item === undefined) break;
+        try {
+          await lock.assertHeld();
+        } catch (err) {
+          lost ??= err;
+          break;
+        }
+        const outcome = await TenantContext.run({ tenantId: item.tenantId }, () =>
+          this.deliverOne(item.tenantId, item.delivery),
         );
         if (outcome !== "lost") tick[outcome]++;
       }
     };
     await Promise.all(
-      Array.from({ length: Math.min(NOTIFY_CONCURRENCY, claimed.length) }, () => worker()),
+      Array.from({ length: Math.min(NOTIFY_CONCURRENCY, queue.length) }, () => worker()),
     );
+    if (lost !== undefined) throw lost;
   }
 
   /** Uma entrega: decide, envia e grava. Nunca lança (falha é logada e vira `lost`). */
@@ -268,7 +320,9 @@ export class NotificationJob
     } else {
       const target = this.targetOf(d);
       const sent: SendResult =
-        target === null ? { outcome: "fail", error: "config_missing" } : await this.send(target, d);
+        target === null
+          ? { outcome: "fail", error: "config_missing" }
+          : await this.send(target, d, ids);
       result = this.resultOf(d.attempts, sent);
     }
 
@@ -315,12 +369,20 @@ export class NotificationJob
     return { kind: "email", emails: d.emails };
   }
 
-  /** Envia pelo canal; qualquer exceção (inclusive síncrona) vira `retry/network`. */
-  private async send(target: ChannelTarget, d: ClaimedDelivery): Promise<SendResult> {
+  /**
+   * Envia pelo canal; qualquer exceção (inclusive síncrona) vira `retry/network` e é logada só com
+   * os ids da entrega e o nome/código do erro (a mensagem pode trazer URL, e-mail ou segredo).
+   */
+  private async send(
+    target: ChannelTarget,
+    d: ClaimedDelivery,
+    ids: Record<string, unknown>,
+  ): Promise<SendResult> {
     const channel = target.kind === "webhook" ? this.channels.webhook : this.channels.email;
     try {
       return await channel.send(target, d.payload);
-    } catch {
+    } catch (err) {
+      this.logger.error({ msg: "Canal lançou exceção no envio", ...errorFields(err), ...ids });
       return { outcome: "retry", error: "network" };
     }
   }

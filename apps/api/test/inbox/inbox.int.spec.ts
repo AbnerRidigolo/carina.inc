@@ -14,7 +14,7 @@ import {
 import { REDIS } from "../../src/core/redis/redis.tokens.js";
 import { StreamsService } from "../../src/core/redis/streams.service.js";
 import { BillingService } from "../../src/modules/billing/billing.service.js";
-import { creditsKey } from "../../src/modules/billing/credits.service.js";
+import { CreditsService, creditsKey } from "../../src/modules/billing/credits.service.js";
 import { ExecutorRegistry } from "../../src/modules/inbox/executors.js";
 import { InboxService, INBOX_LOGGER } from "../../src/modules/inbox/inbox.service.js";
 import { InboxModule } from "../../src/modules/inbox/inbox.module.js";
@@ -607,6 +607,37 @@ describe("Inbox (int)", () => {
         status: "skipped",
       });
       expect(spy).not.toHaveBeenCalled();
+    });
+
+    it("reentregas concorrentes com folga de exatamente 20 créditos: uma executa, a outra skipped; conta uma vez", async () => {
+      const spy = vi.fn(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+        return { ok: true };
+      });
+      registry.register("place_trade", spy);
+      // Teto 0 e 480 créditos no mês: cabe exatamente uma execução (20) até os 500 incluídos.
+      await migratorSql(`UPDATE tenant SET overage_cap_brl = 0 WHERE id = $1`, [A.tenantId]);
+      const key = creditsKey(A.tenantId, monthKey(Date.now()));
+      await redis.set(key, "480");
+      const id = await approved(A);
+      // Abre a janela da corrida: quem consegue a reserva demora a seguir (como uma réplica lenta).
+      const credits = t.app.get(CreditsService);
+      const reserve = credits.reserve.bind(credits);
+      vi.spyOn(credits, "reserve").mockImplementation(async (...args) => {
+        const r = await reserve(...args);
+        await new Promise((res) => setTimeout(res, 100));
+        return r;
+      });
+
+      const results = await Promise.all([
+        asTenantOnly(A, () => inbox.executeOnce(id)),
+        asTenantOnly(A, () => inbox.executeOnce(id)),
+      ]);
+      expect(results.map((r) => r.status).sort()).toEqual(["skipped", "succeeded"]);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(await exec(A, id)).toMatchObject({ status: "succeeded" });
+      expect(await usage(A)).toHaveLength(1);
+      expect(await redis.get(key)).toBe("500");
     });
 
     it("ação sem executor registrado: failed, sem cobrança", async () => {

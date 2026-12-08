@@ -165,18 +165,25 @@ export class CreditsService {
         }),
       ),
     );
-    if (row === null) throw new Error("Tenant da reserva de créditos não encontrado");
-    const terms = planTerms({
-      plan: row.plan,
-      contractFeeBrl: row.contractFeeBrl?.toFixed() ?? null,
-      contractCredits: row.contractCredits,
-      contractOverageBrl: row.contractOverageBrl?.toFixed() ?? null,
-    });
-    const cap = effectiveCapBrl({
-      overageCapBrl: row.overageCapBrl?.toFixed() ?? null,
-      overageUncapped: row.overageUncapped,
-    });
-    return capCredits(terms, cap) ?? -1;
+    try {
+      if (row === null) throw new Error("Tenant da reserva de créditos não encontrado");
+      const terms = planTerms({
+        plan: row.plan,
+        contractFeeBrl: row.contractFeeBrl?.toFixed() ?? null,
+        contractCredits: row.contractCredits,
+        contractOverageBrl: row.contractOverageBrl?.toFixed() ?? null,
+      });
+      const cap = effectiveCapBrl({
+        overageCapBrl: row.overageCapBrl?.toFixed() ?? null,
+        overageUncapped: row.overageUncapped,
+      });
+      return capCredits(terms, cap) ?? -1;
+    } catch (err) {
+      // Tenant sumido, teto NULL sem uncapped (fail-closed) ou contrato malformado: dado errado no
+      // banco, não erro do cliente. Só ids no log.
+      this.logger.error({ msg: "Limite de créditos do tenant indisponível", err, tenantId });
+      throw err;
+    }
   }
 
   /** `SUM(credits)` do mês no banco, sob o tenant (semente do contador ausente). */

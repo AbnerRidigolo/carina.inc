@@ -62,9 +62,9 @@ function fakeRedis() {
   return { store, eval: evalFn };
 }
 
-function setup(opts: { tenant?: TenantRow; seed?: number; now?: number } = {}) {
+function setup(opts: { tenant?: TenantRow | null; seed?: number; now?: number } = {}) {
   const redis = fakeRedis();
-  let row = opts.tenant ?? essencial();
+  let row = opts.tenant === undefined ? essencial() : opts.tenant;
   const findUnique = vi.fn(() => Promise.resolve(row));
   const tx = { tenant: { findUnique } };
   const db = { tx: vi.fn((fn: (t: unknown) => Promise<unknown>) => fn(tx)) };
@@ -82,7 +82,7 @@ function setup(opts: { tenant?: TenantRow; seed?: number; now?: number } = {}) {
     db,
     monthCredits,
     key: (month = MONTH) => creditsKey(TENANT, month),
-    setTenant: (r: TenantRow) => (row = r),
+    setTenant: (r: TenantRow | null) => (row = r),
     setNow: (ms: number) => (now = ms),
   };
 }
@@ -126,10 +126,22 @@ describe("CreditsService.reserve", () => {
     expect(s.redis.store.get(s.key())).toBe(1_000_020);
   });
 
-  it("teto NULL sem overage_uncapped falha fechado (nada reservado)", async () => {
+  it("teto NULL sem overage_uncapped falha fechado (nada reservado), logado como erro com o tenant", async () => {
+    const logged = vi.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
     const s = setup({ tenant: essencial({ overageCapBrl: null }) });
     await expect(s.service.reserve(TENANT, 6)).rejects.toThrow(/teto/);
     expect(s.redis.eval).not.toHaveBeenCalled();
+    expect(logged).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT }));
+    logged.mockRestore();
+  });
+
+  it("tenant não encontrado: lança, logado como erro com o tenant, nada reservado", async () => {
+    const logged = vi.spyOn(Logger.prototype, "error").mockImplementation(() => undefined);
+    const s = setup({ tenant: null });
+    await expect(s.service.reserve(TENANT, 6)).rejects.toThrow(/não encontrado/);
+    expect(s.redis.eval).not.toHaveBeenCalled();
+    expect(logged).toHaveBeenCalledWith(expect.objectContaining({ tenantId: TENANT }));
+    logged.mockRestore();
   });
 
   it("enterprise usa o contrato: incluídos + floor(teto ÷ excedente)", async () => {

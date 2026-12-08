@@ -39,6 +39,7 @@ datasource db {
 model Tenant {
   id           String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   name         String
+  /// essencial, profissional ou enterprise (CHECK; PLAN_IDS de @carina/shared)
   plan         String
   rpm          Int       @default(60)
   /// 0 = ilimitada
@@ -46,6 +47,16 @@ model Tenant {
   /// tenant suspenso: as chaves dele não autenticam (resolve_api_key/resolve_api_key_by_id)
   suspendedAt  DateTime? @map("suspended_at") @db.Timestamptz(6)
   createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  /// contrato do enterprise (obrigatório nele por CHECK; >= 0); os outros planos leem o catálogo
+  contractFeeBrl     Decimal? @map("contract_fee_brl") @db.Decimal(18, 2)
+  contractCredits    Int?     @map("contract_credits")
+  contractOverageBrl Decimal? @map("contract_overage_brl") @db.Decimal(18, 2)
+  /// teto de excedente (0..1.000.000,00); vindo NULL sem uncapped, o trigger da 0014 põe o padrão do
+  /// plano. Lido só por effectiveCapBrl (uncapped vence)
+  overageCapBrl      Decimal? @map("overage_cap_brl") @db.Decimal(18, 2)
+  /// sem teto por decisão explícita (seed/SQL); só ele permite overage_cap_brl NULL (CHECK)
+  overageUncapped    Boolean  @default(false) @map("overage_uncapped")
 
   apiKeys     ApiKey[]
   clients     Client[]
@@ -55,6 +66,7 @@ model Tenant {
   aops        Aop[]
 
   notificationDestinations NotificationDestination[]
+  invoices                 Invoice[]
 
   @@map("tenant")
 }
@@ -173,6 +185,8 @@ model UsageRecord {
   feeBrl     Decimal  @default(0) @map("fee_brl") @db.Decimal(18, 2)
   valueBrl   Decimal  @default(0) @map("value_brl") @db.Decimal(18, 2)
   durationMs Int      @map("duration_ms")
+  /// peso da resolução em créditos no momento do INSERT (CREDITS da billing; >= 0)
+  credits    Int      @default(0)
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   tenant Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
@@ -607,4 +621,42 @@ model KgMention {
   @@index([tenantId, clientId])
   @@index([tenantId, clientId, entityId])
   @@map("kg_mention")
+}
+
+/// Início da cobrança (uma linha): mês seguinte ao da migração 0014. BILLING_START_MONTH da env tem
+/// precedência. carina_app só lê.
+model BillingConfig {
+  singleton  Boolean @id @default(true)
+  /// YYYY-MM
+  startMonth String  @map("start_month")
+
+  @@map("billing_config")
+}
+
+/// Fatura fechada de um mês, congelada (plano e preços usados). Uma por tenant e mês (INSERT com
+/// ON CONFLICT DO NOTHING). No banco: CHECKs de mês, plano, valores >= 0, excedente coerente e
+/// total = mensalidade + excedente + fees; carina_app só SELECT e INSERT.
+model Invoice {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId         String   @map("tenant_id") @db.Uuid
+  /// YYYY-MM (America/Sao_Paulo)
+  month            String
+  plan             String
+  monthlyFeeBrl    Decimal  @map("monthly_fee_brl") @db.Decimal(18, 2)
+  includedCredits  Int      @map("included_credits")
+  overagePriceBrl  Decimal  @map("overage_price_brl") @db.Decimal(18, 6)
+  creditsUsed      Int      @map("credits_used")
+  overageCredits   Int      @map("overage_credits")
+  overageBrl       Decimal  @map("overage_brl") @db.Decimal(18, 2)
+  executionFeesBrl Decimal  @map("execution_fees_brl") @db.Decimal(18, 2)
+  totalBrl         Decimal  @map("total_brl") @db.Decimal(18, 2)
+  /// InvoiceLine[] (por WorkType)
+  lines            Json
+  closedAt         DateTime @default(now()) @map("closed_at") @db.Timestamptz(6)
+
+  /// fatura fechada impede apagar o tenant
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
+
+  @@unique([tenantId, month])
+  @@map("invoice")
 }

@@ -39,7 +39,7 @@ describe("BillingService (carina_app, sob RLS)", () => {
 
   beforeAll(async () => {
     await migratorSql(
-      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'A', 'pro'), ($2, 'B', 'pro'), ($3, 'C', 'pro')`,
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'A', 'essencial'), ($2, 'B', 'essencial'), ($3, 'C', 'essencial')`,
       [tenantA, tenantB, tenantC],
     );
     prisma = new PrismaService({ DATABASE_URL: appUrl() });
@@ -171,7 +171,9 @@ describe("BillingService (carina_app, sob RLS)", () => {
     const inD = <T>(fn: () => Promise<T>) => inTenant(tenantD, fn);
 
     beforeAll(async () => {
-      await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'D', 'pro')`, [tenantD]);
+      await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'D', 'essencial')`, [
+        tenantD,
+      ]);
     });
 
     it("MAX_MONEY_BRL é o maior valor de numeric(18,2) e passa no MoneySchema", () => {
@@ -281,7 +283,9 @@ describe("BillingService (carina_app, sob RLS)", () => {
 
   it("summary separa os meses pelo fuso de São Paulo", async () => {
     const tenant = randomUUID();
-    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'M', 'pro')`, [tenant]);
+    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'M', 'essencial')`, [
+      tenant,
+    ]);
     // 2026-04-01T02:30Z = 31 de março 23:30 em SP; 2026-04-01T03:00Z = 1º de abril 00:00 em SP.
     for (const [at, price] of [
       ["2026-04-01T02:30:00Z", "1.50"],

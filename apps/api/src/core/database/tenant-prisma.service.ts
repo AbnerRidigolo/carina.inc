@@ -169,6 +169,30 @@ export class TenantPrismaService {
   }
 
   /**
+   * Tenants com mês a fechar até `uptoMonth` (`billing_tenants_to_close()`, SECURITY DEFINER,
+   * migrations/0014): todos os criados até o fim desse mês em São Paulo, inclusive os suspensos.
+   * Mesmo desenho de `activeTenantIds`: só id e criação, e cada tenant é fechado depois sob
+   * `TenantContext.run`. Mês malformado → erro do banco (22023).
+   */
+  async billingTenantsToClose(uptoMonth: string): Promise<{ tenantId: string; createdAt: Date }[]> {
+    const rows = await this.base.$queryRaw<{ tenant_id: string; created_at: Date }[]>`
+      SELECT tenant_id, created_at FROM billing_tenants_to_close(${uptoMonth})`;
+    return rows.map((r) => ({ tenantId: r.tenant_id, createdAt: r.created_at }));
+  }
+
+  /**
+   * Mês de início da cobrança gravado pela migração 0014 (`billing_config`, uma linha, leitura
+   * aberta para o carina_app; não é dado de tenant).
+   */
+  async billingConfigStartMonth(): Promise<string> {
+    const rows = await this.base.$queryRaw<{ start_month: string }[]>`
+      SELECT start_month FROM billing_config`;
+    const month = rows[0]?.start_month;
+    if (month === undefined) throw new Error("billing_config sem linha (migração 0014)");
+    return month;
+  }
+
+  /**
    * Transação interativa com o contexto atual fixado antes de `fn`. O contexto é lido na chamada
    * (corpo síncrono do método async); `withClient` dentro de `fn` não muda o `tx`. Todo o
    * trabalho de `fn` usa a mesma conexão e o mesmo contexto.

@@ -32,7 +32,6 @@ import { formatBootError } from "../core/errors/boot-error.js";
 import { TenantContext } from "../core/context/tenant-context.js";
 import { TenantPrismaService } from "../core/database/tenant-prisma.service.js";
 import { RedisModule } from "../core/redis/redis.module.js";
-import { planTerms } from "../modules/billing/plans.js";
 import { DataIngestionCoreModule } from "../modules/data-ingestion/data-ingestion-core.module.js";
 import { IngestionService } from "../modules/data-ingestion/ingestion.service.js";
 import { SYNC_SOURCE, SyncBusyError, SyncWorker } from "../modules/data-ingestion/sync.worker.js";
@@ -55,14 +54,6 @@ export const DEMO_TENANT = {
   rpm: 120,
   monthlyQuota: 0,
 } as const;
-
-/** Teto de excedente padrão do plano de demo (catálogo da billing). */
-const DEMO_CAP_BRL = planTerms({
-  plan: DEMO_TENANT.plan,
-  contractFeeBrl: null,
-  contractCredits: null,
-  contractOverageBrl: null,
-}).defaultCapBrl;
 
 export const DEMO_CLIENTS: readonly { externalId: string; profile: Profile; seed: number }[] = [
   { externalId: "cliente-conservador", profile: "conservador", seed: 1 },
@@ -191,16 +182,17 @@ async function upsertTenantAndKeys(
     await client.query("SELECT pg_advisory_xact_lock($1)", [SEED_LOCK_ID]);
     // Upsert pelo id fixo: cria na primeira vez; depois reaplica nome, plano e limites. Nunca mexe
     // em `suspended_at`: suspender é decisão de operação, e rodar o seed de novo não a desfaz. O
-    // teto de excedente padrão do plano só entra na criação ou quando o plano muda (ex.: banco
-    // migrado pela 0014, onde o antigo `demo` virou essencial): um teto mudado depois fica.
+    // teto de excedente padrão do plano vem do trigger da 0014 (teto NULL sem uncapped): na
+    // criação, e quando o plano muda (ex.: banco migrado pela 0014, onde o antigo `demo` virou
+    // essencial) o teto volta a NULL para o trigger pôr o do plano novo. Um teto mudado depois, com
+    // o plano igual, fica.
     const upsertedTenant = await client.query<{ id: string }>(
-      `INSERT INTO tenant (id, name, plan, rpm, monthly_quota, overage_cap_brl)
-       VALUES ($1, $2, $3, $4, $5, $6)
+      `INSERT INTO tenant (id, name, plan, rpm, monthly_quota) VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (id) DO UPDATE
          SET name = EXCLUDED.name, plan = EXCLUDED.plan, rpm = EXCLUDED.rpm,
              monthly_quota = EXCLUDED.monthly_quota,
              overage_cap_brl = CASE WHEN tenant.plan IS DISTINCT FROM EXCLUDED.plan
-                                    THEN EXCLUDED.overage_cap_brl ELSE tenant.overage_cap_brl END
+                                    THEN NULL ELSE tenant.overage_cap_brl END
        RETURNING id`,
       [
         DEMO_TENANT.id,
@@ -208,7 +200,6 @@ async function upsertTenantAndKeys(
         DEMO_TENANT.plan,
         DEMO_TENANT.rpm,
         DEMO_TENANT.monthlyQuota,
-        DEMO_CAP_BRL,
       ],
     );
     const tenantId = upsertedTenant.rows[0]?.id;

@@ -4,13 +4,18 @@
 --
 -- * tenant.plan: só os três planos do catálogo (PLAN_IDS de @carina/shared). Valores fora dele são
 --   migrados para `essencial` (o seed passa o `demo` para `profissional`), e `enterprise` sem
---   contrato completo também (não haveria como cobrá-lo); a migração lista quantos (NOTICE).
---   contract_fee_brl, contract_credits e contract_overage_brl: obrigatórios quando o plano é
---   enterprise (os outros planos leem o catálogo e ignoram as colunas), nunca negativos.
---   overage_cap_brl: teto de excedente; NULL = sem teto (só por seed/SQL; a API aceita 0 a
---   1.000.000,00). Sem DEFAULT de coluna (o padrão depende do plano): a migração preenche o teto
---   padrão do plano de cada tenant existente, e quem cria tenant (seed, SQL de operação) informa o
---   teto; sem ele, o tenant fica sem teto.
+--   contrato completo também (não haveria como cobrá-lo); a migração lista quantos de cada caso,
+--   em separado (NOTICE). contract_fee_brl, contract_credits e contract_overage_brl: obrigatórios
+--   quando o plano é enterprise (os outros planos leem o catálogo e ignoram as colunas), nunca
+--   negativos.
+-- * Teto de excedente, fail-closed: overage_cap_brl (0 a 1.000.000,00) e overage_uncapped. Sem teto
+--   só com overage_uncapped = true (decisão explícita, por seed/SQL; quem lê o teto trata
+--   uncapped como NULL); CHECK (overage_cap_brl IS NOT NULL OR overage_uncapped). O padrão depende
+--   do plano, então não cabe num DEFAULT de coluna: o trigger tenant_default_cap (BEFORE INSERT OR
+--   UPDATE OF plan) preenche o teto padrão quando ele vem NULL sem uncapped — essencial 990,00,
+--   profissional 2990,00, enterprise a mensalidade do contrato (limitada a 1.000.000,00). Teto já
+--   gravado não muda com a troca de plano. Zerar o teto (NULL) num UPDATE sem trocar o plano nem
+--   ligar uncapped cai no CHECK. Os tenants existentes recebem o padrão do plano.
 -- * usage_record.credits: o peso vigente no INSERT (a aplicação grava; CREDITS da billing). As
 --   linhas antigas recebem o peso da tabela §4.2, só para relatório (nenhuma fatura antes de
 --   billing_config.start_month). usage_record tem FORCE RLS (0002): sem tenant fixado o próprio
@@ -27,7 +32,8 @@
 --   mês YYYY-MM, plano do catálogo, valores não negativos, excedente coerente com os créditos e o
 --   total igual à soma dos componentes (a fatura fecha). Tabela nova NÃO herda grants (ver 0002):
 --   GRANT, ENABLE + FORCE RLS e política explícitos; carina_app só SELECT e INSERT — imutável por
---   permissão.
+--   permissão. FK para tenant com ON DELETE RESTRICT: fatura fechada impede apagar o tenant (a
+--   cobrança emitida não some com ele; suspender é o caminho).
 -- * billing_tenants_to_close(upto_month): o fechamento roda como carina_app (NOBYPASSRLS) e trata
 --   cada tenant sob TenantContext; para saber QUAIS tenants fechar precisa ler tenant de todos, o
 --   que a RLS proíbe. Mesmo desenho de 0011 (aop_tenant_ids): função SECURITY DEFINER do
@@ -41,17 +47,24 @@ ALTER TABLE "tenant"
   ADD COLUMN "contract_fee_brl" DECIMAL(18,2),
   ADD COLUMN "contract_credits" INTEGER,
   ADD COLUMN "contract_overage_brl" DECIMAL(18,2),
-  ADD COLUMN "overage_cap_brl" DECIMAL(18,2);
+  ADD COLUMN "overage_cap_brl" DECIMAL(18,2),
+  ADD COLUMN "overage_uncapped" BOOLEAN NOT NULL DEFAULT false;
 
 DO $$
 DECLARE
-  migrated integer;
+  outside integer;
+  enterprise integer;
 BEGIN
   UPDATE "tenant" SET "plan" = 'essencial'
-   WHERE "plan" NOT IN ('essencial', 'profissional', 'enterprise')
-      OR "plan" = 'enterprise';  -- ninguém tinha contrato antes desta migração
-  GET DIAGNOSTICS migrated = ROW_COUNT;
-  RAISE NOTICE '0014_subscription: % tenant(s) fora do catálogo migrado(s) para essencial', migrated;
+   WHERE "plan" NOT IN ('essencial', 'profissional', 'enterprise');
+  GET DIAGNOSTICS outside = ROW_COUNT;
+  -- ninguém tinha contrato antes desta migração
+  UPDATE "tenant" SET "plan" = 'essencial' WHERE "plan" = 'enterprise';
+  GET DIAGNOSTICS enterprise = ROW_COUNT;
+  RAISE NOTICE '0014_subscription: % tenant(s) com plano fora do catálogo migrado(s) para essencial',
+    outside;
+  RAISE NOTICE '0014_subscription: % tenant(s) enterprise sem contrato migrado(s) para essencial',
+    enterprise;
 END
 $$;
 
@@ -71,7 +84,33 @@ ALTER TABLE "tenant"
   ADD CONSTRAINT "tenant_contract_credits_check" CHECK ("contract_credits" >= 0),
   ADD CONSTRAINT "tenant_contract_overage_brl_check" CHECK ("contract_overage_brl" >= 0),
   ADD CONSTRAINT "tenant_overage_cap_brl_check"
-    CHECK ("overage_cap_brl" BETWEEN 0 AND 1000000.00);
+    CHECK ("overage_cap_brl" BETWEEN 0 AND 1000000.00),
+  ADD CONSTRAINT "tenant_overage_cap_required_check"
+    CHECK ("overage_cap_brl" IS NOT NULL OR "overage_uncapped");
+
+-- Teto padrão do plano quando vem NULL sem uncapped (espelha planTerms().defaultCapBrl).
+CREATE FUNCTION tenant_default_cap()
+  RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path = public, pg_temp
+AS $$
+BEGIN
+  IF NEW.overage_cap_brl IS NULL AND NOT NEW.overage_uncapped THEN
+    NEW.overage_cap_brl := CASE NEW.plan
+      WHEN 'essencial' THEN 990.00
+      WHEN 'profissional' THEN 2990.00
+      WHEN 'enterprise' THEN LEAST(NEW.contract_fee_brl, 1000000.00)
+    END;
+  END IF;
+  RETURN NEW;
+END
+$$;
+ALTER FUNCTION tenant_default_cap() OWNER TO carina_migrator;
+REVOKE ALL ON FUNCTION tenant_default_cap() FROM PUBLIC;
+
+CREATE TRIGGER tenant_default_cap
+  BEFORE INSERT OR UPDATE OF "plan" ON "tenant"
+  FOR EACH ROW EXECUTE FUNCTION tenant_default_cap();
 
 -- ─── usage_record: créditos por resolução ───────────────────────────────────
 ALTER TABLE "usage_record" ADD COLUMN "credits" INTEGER NOT NULL DEFAULT 0;
@@ -148,7 +187,7 @@ CREATE TABLE "invoice" (
 CREATE UNIQUE INDEX "invoice_tenant_id_month_key" ON "invoice"("tenant_id", "month");
 
 ALTER TABLE "invoice" ADD CONSTRAINT "invoice_tenant_id_fkey"
-  FOREIGN KEY ("tenant_id") REFERENCES "tenant"("id") ON DELETE CASCADE ON UPDATE CASCADE;
+  FOREIGN KEY ("tenant_id") REFERENCES "tenant"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
 GRANT SELECT, INSERT ON invoice TO carina_app;
 

@@ -4,6 +4,7 @@
  */
 import { PLAN_IDS, type PlanId } from "@carina/shared";
 import { ValidationError } from "../../core/errors/domain-errors.js";
+import { ExactDecimal } from "./exact-decimal.js";
 
 // Uma só lista de planos (a de @carina/shared), reexportada para o módulo de cobrança.
 export { PLAN_IDS };
@@ -17,8 +18,8 @@ export interface PlanTerms {
   includedCredits: number;
   /** Preço de cada crédito acima da franquia (BRL; pode ter mais de 2 casas no contrato). */
   overagePriceBrl: string;
-  /** Teto de excedente padrão (BRL); `null` = sem teto. */
-  defaultCapBrl: string | null;
+  /** Teto de excedente padrão (BRL), o mesmo que o trigger da migração 0014 aplica. */
+  defaultCapBrl: string;
 }
 
 /** Campos do tenant que definem o plano (os `contract*` só valem no enterprise). */
@@ -48,11 +49,29 @@ const CATALOG = {
 // devolver: decimal sem sinal nem expoente. O excedente aceita até 6 casas (SubscriptionPlanSchema).
 const CONTRACT_FEE_RE = /^\d{1,16}(\.\d{1,2})?$/;
 const CONTRACT_OVERAGE_RE = /^\d{1,16}(\.\d{1,6})?$/;
+/** Teto máximo aceito (CHECK da 0014 e OverageCapPatchSchema). */
+const MAX_CAP_BRL = "1000000.00";
 
 /**
  * Condições do plano do tenant. Plano fora do catálogo, enterprise sem contrato completo ou com
  * valor malformado (negativo, não decimal, créditos não inteiros) → ValidationError.
  */
+/**
+ * Teto efetivo do tenant (fail-closed): `null` (sem teto) só com `overageUncapped`, que vence
+ * mesmo com um valor gravado. Teto NULL sem uncapped não existe no banco (CHECK da 0014); se
+ * aparecer, é erro, nunca "sem teto".
+ */
+export function effectiveCapBrl(tenant: {
+  overageCapBrl: string | null;
+  overageUncapped: boolean;
+}): string | null {
+  if (tenant.overageUncapped) return null;
+  if (tenant.overageCapBrl === null) {
+    throw new ValidationError("Tenant sem teto de excedente e sem overage_uncapped");
+  }
+  return tenant.overageCapBrl;
+}
+
 export function planTerms(tenant: TenantPlanFields): PlanTerms {
   if (tenant.plan === "essencial" || tenant.plan === "profissional") {
     return { plan: tenant.plan, ...CATALOG[tenant.plan] };
@@ -77,7 +96,8 @@ export function planTerms(tenant: TenantPlanFields): PlanTerms {
       monthlyFeeBrl: contractFeeBrl,
       includedCredits: contractCredits,
       overagePriceBrl: contractOverageBrl,
-      defaultCapBrl: null,
+      // A mensalidade do contrato, limitada ao teto máximo (CHECK da 0014).
+      defaultCapBrl: ExactDecimal.min(contractFeeBrl, MAX_CAP_BRL).toFixed(2),
     };
   }
   throw new ValidationError(`Plano desconhecido: ${tenant.plan}`);

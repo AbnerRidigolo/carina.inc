@@ -52,8 +52,11 @@ model Tenant {
   contractFeeBrl     Decimal? @map("contract_fee_brl") @db.Decimal(18, 2)
   contractCredits    Int?     @map("contract_credits")
   contractOverageBrl Decimal? @map("contract_overage_brl") @db.Decimal(18, 2)
-  /// teto de excedente (0..1.000.000,00); NULL = sem teto (só por seed/SQL)
+  /// teto de excedente (0..1.000.000,00); vindo NULL sem uncapped, o trigger da 0014 põe o padrão do
+  /// plano. Lido só por effectiveCapBrl (uncapped vence)
   overageCapBrl      Decimal? @map("overage_cap_brl") @db.Decimal(18, 2)
+  /// sem teto por decisão explícita (seed/SQL); só ele permite overage_cap_brl NULL (CHECK)
+  overageUncapped    Boolean  @default(false) @map("overage_uncapped")
 
   apiKeys     ApiKey[]
   clients     Client[]
@@ -651,7 +654,8 @@ model Invoice {
   lines            Json
   closedAt         DateTime @default(now()) @map("closed_at") @db.Timestamptz(6)
 
-  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  /// fatura fechada impede apagar o tenant
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Restrict)
 
   @@unique([tenantId, month])
   @@map("invoice")

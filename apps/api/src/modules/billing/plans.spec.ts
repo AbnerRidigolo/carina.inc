@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ValidationError } from "../../core/errors/domain-errors.js";
-import { PLAN_IDS, planTerms } from "./plans.js";
+import { effectiveCapBrl, PLAN_IDS, planTerms } from "./plans.js";
 
 const semContrato = { contractFeeBrl: null, contractCredits: null, contractOverageBrl: null };
 
@@ -29,7 +29,7 @@ describe("planTerms", () => {
     });
   });
 
-  it("enterprise lê o contrato do tenant, sem teto padrão", () => {
+  it("enterprise lê o contrato do tenant; o teto padrão é a mensalidade do contrato", () => {
     expect(
       planTerms({
         plan: "enterprise",
@@ -42,8 +42,27 @@ describe("planTerms", () => {
       monthlyFeeBrl: "15000.00",
       includedCredits: 10000,
       overagePriceBrl: "1.50",
-      defaultCapBrl: null,
+      defaultCapBrl: "15000.00",
     });
+    // Limitado ao teto máximo aceito (1.000.000,00), como o trigger da migração 0014.
+    expect(
+      planTerms({
+        plan: "enterprise",
+        contractFeeBrl: "2000000.00",
+        contractCredits: 1,
+        contractOverageBrl: "1.00",
+      }).defaultCapBrl,
+    ).toBe("1000000.00");
+  });
+
+  it("effectiveCapBrl: sem teto só com overageUncapped; teto NULL sem ele é erro (fail-closed)", () => {
+    expect(effectiveCapBrl({ overageCapBrl: "990.00", overageUncapped: false })).toBe("990.00");
+    expect(effectiveCapBrl({ overageCapBrl: null, overageUncapped: true })).toBeNull();
+    // uncapped vale mesmo com um teto gravado
+    expect(effectiveCapBrl({ overageCapBrl: "990.00", overageUncapped: true })).toBeNull();
+    expect(() => effectiveCapBrl({ overageCapBrl: null, overageUncapped: false })).toThrow(
+      ValidationError,
+    );
   });
 
   it("enterprise sem contrato (qualquer campo ausente) é erro", () => {

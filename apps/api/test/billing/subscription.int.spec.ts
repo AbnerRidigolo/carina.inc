@@ -72,7 +72,8 @@ describe("migração 0014 aplicada sobre dados antigos (schema de rascunho)", ()
         await c.query(`
           CREATE TABLE tenant (LIKE public.tenant INCLUDING DEFAULTS);
           ALTER TABLE tenant DROP COLUMN contract_fee_brl, DROP COLUMN contract_credits,
-            DROP COLUMN contract_overage_brl, DROP COLUMN overage_cap_brl;
+            DROP COLUMN contract_overage_brl, DROP COLUMN overage_cap_brl,
+            DROP COLUMN overage_uncapped;
           ALTER TABLE tenant ADD PRIMARY KEY (id);
           ALTER TABLE tenant ENABLE ROW LEVEL SECURITY;
           CREATE POLICY tenant_read ON tenant FOR SELECT USING (id = app_tenant());
@@ -181,8 +182,10 @@ describe("migração 0014 aplicada sobre dados antigos (schema de rascunho)", ()
     ]);
   });
 
-  it("a migração lista quantos tenants mudaram de plano", () => {
-    expect(migrated.notices.join("\n")).toMatch(/3 tenant\(s\) .*essencial/);
+  it("a migração lista, em separado, quantos estavam fora do catálogo e quantos eram enterprise sem contrato", () => {
+    const notices = migrated.notices.join("\n");
+    expect(notices).toMatch(/2 tenant\(s\) com plano fora do catálogo migrado\(s\) para essencial/);
+    expect(notices).toMatch(/1 tenant\(s\) enterprise sem contrato migrado\(s\) para essencial/);
   });
 });
 
@@ -217,7 +220,7 @@ describe("tenant: plano e contrato (CHECKs da 0014)", () => {
     await expect(insert("enterprise", contrato)).resolves.toBeDefined();
   });
 
-  it("contrato negativo e teto fora de 0..1.000.000,00 são recusados; teto NULL e nos limites passam", async () => {
+  it("contrato negativo e teto fora de 0..1.000.000,00 são recusados; teto nos limites passa", async () => {
     for (const bad of [
       { contract_fee_brl: "-0.01" },
       { contract_credits: -1 },
@@ -233,12 +236,101 @@ describe("tenant: plano e contrato (CHECKs da 0014)", () => {
         code: "23514",
       });
     }
-    for (const cap of [null, "0.00", "1000000.00"]) {
+    for (const cap of ["0.00", "1000000.00"]) {
       await expect(
         insert("essencial", { overage_cap_brl: cap }),
         String(cap),
       ).resolves.toBeDefined();
     }
+  });
+});
+
+describe("tenant: teto padrão obrigatório (fail-closed: trigger + CHECK da 0014)", () => {
+  const create = async (plan: string, extra: Record<string, unknown> = {}) => {
+    const cols = ["name", "plan", ...Object.keys(extra)];
+    const values = ["Teto", plan, ...Object.values(extra)];
+    const [row] = await migratorSql<{ id: string }>(
+      `INSERT INTO tenant (${cols.join(", ")})
+       VALUES (${cols.map((_, i) => `$${i + 1}`).join(", ")}) RETURNING id`,
+      values,
+    );
+    return must(row).id;
+  };
+  const read = async (id: string) =>
+    must(
+      (
+        await migratorSql<{ plan: string; cap: string | null; uncapped: boolean }>(
+          `SELECT plan, overage_cap_brl::text AS cap, overage_uncapped AS uncapped
+             FROM tenant WHERE id = $1`,
+          [id],
+        )
+      )[0],
+    );
+  const contrato = {
+    contract_fee_brl: "15000.00",
+    contract_credits: 10000,
+    contract_overage_brl: "1.50",
+  };
+
+  it("tenant criado sem teto recebe o padrão do plano (enterprise: a mensalidade do contrato)", async () => {
+    expect(await read(await create("essencial"))).toEqual({
+      plan: "essencial",
+      cap: "990.00",
+      uncapped: false,
+    });
+    expect(await read(await create("profissional"))).toMatchObject({ cap: "2990.00" });
+    expect(await read(await create("enterprise", contrato))).toMatchObject({ cap: "15000.00" });
+    // Contrato acima do teto máximo: o padrão para em 1.000.000,00 (o CHECK do teto).
+    expect(
+      await read(await create("enterprise", { ...contrato, contract_fee_brl: "2000000.00" })),
+    ).toMatchObject({ cap: "1000000.00" });
+    // NULL explícito sem `overage_uncapped` também vira o padrão (nunca fica sem teto).
+    expect(await read(await create("essencial", { overage_cap_brl: null }))).toMatchObject({
+      cap: "990.00",
+      uncapped: false,
+    });
+  });
+
+  it("teto explícito é mantido", async () => {
+    expect(await read(await create("essencial", { overage_cap_brl: "123.45" }))).toMatchObject({
+      cap: "123.45",
+    });
+    expect(await read(await create("profissional", { overage_cap_brl: "0.00" }))).toMatchObject({
+      cap: "0.00",
+    });
+  });
+
+  it("sem teto só com overage_uncapped = true; zerar o teto sem ele é recusado (23514)", async () => {
+    const uncapped = await create("essencial", { overage_uncapped: true });
+    expect(await read(uncapped)).toEqual({ plan: "essencial", cap: null, uncapped: true });
+    const capped = await create("essencial");
+    await expect(
+      migratorSql(`UPDATE tenant SET overage_cap_brl = NULL WHERE id = $1`, [capped]),
+    ).rejects.toMatchObject({ code: "23514" });
+    await expect(
+      migratorSql(`UPDATE tenant SET overage_uncapped = false WHERE id = $1`, [uncapped]),
+    ).rejects.toMatchObject({ code: "23514" });
+    // Tirar o teto exige as duas colunas juntas (seed/SQL).
+    await migratorSql(
+      `UPDATE tenant SET overage_cap_brl = NULL, overage_uncapped = true WHERE id = $1`,
+      [capped],
+    );
+    expect(await read(capped)).toMatchObject({ cap: null, uncapped: true });
+  });
+
+  it("mudar o plano mantém o teto existente; NULL junto com a troca de plano vira o padrão do novo plano", async () => {
+    const id = await create("essencial", { overage_cap_brl: "500.00" });
+    await migratorSql(`UPDATE tenant SET plan = 'profissional' WHERE id = $1`, [id]);
+    expect(await read(id)).toMatchObject({ plan: "profissional", cap: "500.00" });
+    await migratorSql(
+      `UPDATE tenant SET plan = 'essencial', overage_cap_brl = NULL WHERE id = $1`,
+      [id],
+    );
+    expect(await read(id)).toMatchObject({ plan: "essencial", cap: "990.00", uncapped: false });
+    // Sem teto por decisão (uncapped): trocar o plano não impõe teto.
+    const free = await create("essencial", { overage_uncapped: true });
+    await migratorSql(`UPDATE tenant SET plan = 'profissional' WHERE id = $1`, [free]);
+    expect(await read(free)).toMatchObject({ cap: null, uncapped: true });
   });
 });
 
@@ -401,6 +493,27 @@ describe("invoice, billing_config e InvoiceRepository (carina_app, sob RLS)", ()
         ),
       ).rejects.toMatchObject({ code: "42501" });
     });
+  });
+
+  it("fatura fechada impede apagar o tenant (FK ON DELETE RESTRICT, 23503)", async () => {
+    const tenant = randomUUID();
+    const insertTenant = () =>
+      migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Apagar', 'essencial')`, [
+        tenant,
+      ]);
+    const dropTenant = () => migratorSql(`DELETE FROM tenant WHERE id = $1`, [tenant]);
+    await insertTenant();
+    // Sem fatura, apaga.
+    await dropTenant();
+    await insertTenant();
+    await inTx(tenant, (tx) => repo.insertClosed(tx, closed("2026-07")));
+    await expect(dropTenant()).rejects.toMatchObject({ code: "23503" });
+    const [row] = await migratorSql<{ n: number }>(
+      "SELECT count(*)::int AS n FROM invoice WHERE tenant_id = $1",
+      [tenant],
+      { tenantId: tenant },
+    );
+    expect(row?.n).toBe(1);
   });
 
   it("invoice: carina_app não faz UPDATE nem DELETE (42501)", async () => {

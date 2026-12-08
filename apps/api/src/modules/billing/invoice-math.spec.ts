@@ -62,7 +62,7 @@ describe("computeInvoice", () => {
       monthlyFeeBrl: "100.00",
       includedCredits: 0,
       overagePriceBrl: "0.333",
-      defaultCapBrl: null,
+      defaultCapBrl: "100.00",
     };
     // 3 × 0,333 = 0,999 → 1,00; arredondar o preço antes daria 3 × 0,33 = 0,99.
     const r = computeInvoice({
@@ -83,7 +83,7 @@ describe("computeInvoice", () => {
       monthlyFeeBrl: "0.005",
       includedCredits: 0,
       overagePriceBrl: "0.000001",
-      defaultCapBrl: null,
+      defaultCapBrl: "100.00",
     };
     const r = computeInvoice({
       terms,

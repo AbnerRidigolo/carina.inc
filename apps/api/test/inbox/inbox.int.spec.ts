@@ -14,11 +14,13 @@ import {
 import { REDIS } from "../../src/core/redis/redis.tokens.js";
 import { StreamsService } from "../../src/core/redis/streams.service.js";
 import { BillingService } from "../../src/modules/billing/billing.service.js";
+import { creditsKey } from "../../src/modules/billing/credits.service.js";
 import { ExecutorRegistry } from "../../src/modules/inbox/executors.js";
 import { InboxService, INBOX_LOGGER } from "../../src/modules/inbox/inbox.service.js";
 import { InboxModule } from "../../src/modules/inbox/inbox.module.js";
 import { ReconciliationJob } from "../../src/modules/inbox/reconciliation.job.js";
 import { CLOCK } from "../../src/modules/limits/clock.js";
+import { monthKey } from "../../src/modules/limits/month.js";
 import type { AuthTenant } from "../../src/modules/tenancy/api-key.guard.js";
 import { createTestApp, type SeededTenant, type TestApp } from "../setup/app.js";
 import { migratorSql, must } from "../setup/db.js";
@@ -556,6 +558,55 @@ describe("Inbox (int)", () => {
       await expect(asTenantOnly(A, () => inbox.executeOnce(id))).resolves.toEqual({
         status: "skipped",
       });
+    });
+
+    it("reserva 20 créditos na execução e acerta para o registro; skipped e falha estornam", async () => {
+      registry.register("place_trade", async () => ({ ok: true }));
+      const key = creditsKey(A.tenantId, monthKey(Date.now()));
+      const id = await approved(A);
+      await expect(asTenantOnly(A, () => inbox.executeOnce(id))).resolves.toMatchObject({
+        status: "succeeded",
+      });
+      expect(await redis.get(key)).toBe("20");
+      // Reentrega (cerca já existe): a reserva volta, nada é somado.
+      await asTenantOnly(A, () => inbox.executeOnce(id));
+      expect(await redis.get(key)).toBe("20");
+      // Executor que lança: sem registro, reserva estornada.
+      registry.register("place_trade", async () => {
+        throw new Error("corretora fora do ar");
+      });
+      const failing = await approved(A, { payload: { n: 2 } });
+      await asTenantOnly(A, () => inbox.executeOnce(failing));
+      expect(await redis.get(key)).toBe("20");
+    });
+
+    it("teto de excedente atingido: failed/overage_cap_reached, executor não roda, sem cobrança; nunca reexecuta", async () => {
+      const spy = vi.fn(async () => ({ ok: true }));
+      registry.register("place_trade", spy);
+      // Teto 0 e 490 créditos no mês: a reserva de 20 passaria dos 500 incluídos.
+      await migratorSql(`UPDATE tenant SET overage_cap_brl = 0 WHERE id = $1`, [A.tenantId]);
+      await redis.set(creditsKey(A.tenantId, monthKey(Date.now())), "490");
+      const id = await approved(A);
+
+      await expect(asTenantOnly(A, () => inbox.executeOnce(id))).resolves.toEqual({
+        status: "failed",
+      });
+      expect(spy).not.toHaveBeenCalled();
+      const e = await exec(A, id);
+      expect(e).toMatchObject({ status: "failed", result: { code: "overage_cap_reached" } });
+      expect(e?.["finished_at"]).toBeInstanceOf(Date);
+      expect(await usage(A)).toEqual([]);
+      expect(await audits(A)).toEqual([]);
+      const executed = (await events("inbox.events")).filter((x) => x.type === "approval.executed");
+      expect(executed).toHaveLength(1);
+      expect(executed[0]).toMatchObject({ approvalId: id, status: "failed" });
+      expect(await redis.get(creditsKey(A.tenantId, monthKey(Date.now())))).toBe("490");
+      // Mesmo com o teto liberado depois, a aprovação não reexecuta.
+      await migratorSql(`UPDATE tenant SET overage_cap_brl = 990 WHERE id = $1`, [A.tenantId]);
+      await expect(asTenantOnly(A, () => inbox.executeOnce(id))).resolves.toEqual({
+        status: "skipped",
+      });
+      expect(spy).not.toHaveBeenCalled();
     });
 
     it("ação sem executor registrado: failed, sem cobrança", async () => {

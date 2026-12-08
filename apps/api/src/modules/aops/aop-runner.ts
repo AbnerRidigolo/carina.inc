@@ -7,20 +7,27 @@
  *      log (só contagens);
  *   2. já há execução deste AOP, cliente e `fireAt` (reentrega do disparo manual, réplica) → nada
  *      roda, nada é reservado nem cobrado (`alreadyRan`);
- *   3. reserva 1 unidade da cota mensal (`QuotaService.reserve`, com a cota lida do tenant):
- *      esgotada → `skipped/quota_exceeded` deste e dos seguintes, sem tentar reservar de novo;
+ *   3. reserva 1 unidade da cota mensal (`QuotaService.reserve`, com a cota lida do tenant) e o
+ *      pior caso em créditos (`CreditsService.reserve`, `RESERVE_CREDITS.aop`): cota esgotada OU
+ *      teto de excedente atingido → `skipped/quota_exceeded` deste e dos seguintes, sem tentar
+ *      reservar de novo. O teto reusa o código `quota_exceeded` (o CHECK de `aop_run.failure_code`
+ *      e o enum de @carina/shared só aceitam os três códigos de hoje; um código novo exigiria
+ *      migração e mudança de contrato sem mudar o comportamento: pular e não cobrar);
  *   4. `KnowledgeService.search(descrição)` (falha → conhecimento vazio, como no grafo do chat);
  *   5. os agentes em paralelo pelo `AgentRegistry`, com a pergunta `Execute o procedimento: …` (a
  *      descrição é DADO: o montador de mensagens do agente a isola numa mensagem `human` própria,
  *      nunca no system prompt); a falha de um vira `{ failed: true }`;
- *   6. todos falharam → `failed/agents_failed`, cota devolvida, sem cobrança nem auditoria;
+ *   6. todos falharam → `failed/agents_failed`, cota devolvida e créditos estornados, sem cobrança
+ *      nem auditoria;
  *   7. senão, numa transação: `usage_record` (`classifyWork(agentes)`, uuid interno do cliente),
  *      `audit_event` (Watchtower, canal `worker`, query `[AOP:<nome>] <descrição>`, resposta = os
  *      resultados serializados) e o `aop_run` `ok`. Se o `aop_run` já existia (corrida com outro
  *      worker), a transação é desfeita (cobrança e auditoria juntas) e a cota devolvida: uma
- *      reentrega nunca cobra duas vezes.
- * Um erro inesperado num cliente (busca do cliente, cobrança, banco) devolve a cota se reservada, é
- * logado e os demais seguem: um erro transitório no cliente k custa só o cliente k.
+ *      reentrega nunca cobra duas vezes. Gravado, a reserva de créditos é acertada para os
+ *      créditos reais do registro (`settle`).
+ * Um erro inesperado num cliente (busca do cliente, cobrança, banco) devolve a cota e estorna os
+ * créditos se reservados, é logado e os demais seguem: um erro transitório no cliente k custa só o
+ * cliente k.
  *
  * Resultados guardados com o mesmo limite do chat: a saída do agente já vem validada (schema e
  * `refine`) e o texto livre cortado em `MAX_OUTPUT_CHARS`; aqui, por defesa, o texto é cortado de
@@ -37,12 +44,19 @@ import { AOP_MAX_CLIENTS, type Aop, type AopRun } from "@carina/shared";
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { TenantContext } from "../../core/context/tenant-context.js";
 import { TenantPrismaService } from "../../core/database/tenant-prisma.service.js";
-import { QuotaExceededError } from "../../core/errors/domain-errors.js";
+import { OverageCapReachedError, QuotaExceededError } from "../../core/errors/domain-errors.js";
 import { StreamsService } from "../../core/redis/streams.service.js";
 import type { Prisma } from "../../generated/prisma/client.js";
 import { MAX_OUTPUT_CHARS, agentFailure, isAgentFailure } from "../agents/agent.js";
 import { AgentRegistry } from "../agents/agent-registry.js";
 import { BillingService } from "../billing/billing.service.js";
+import { RESERVE_CREDITS } from "../billing/credits.js";
+import {
+  type ActualCredits,
+  actualCredits,
+  CreditsService,
+  type Reservation,
+} from "../billing/credits.service.js";
 import { classifyWork } from "../billing/pricing.js";
 import { errorFields } from "../imports/import.worker.js";
 import { KnowledgeService, type SearchResult } from "../knowledge/knowledge.service.js";
@@ -98,7 +112,7 @@ export interface AopClientOutcome {
 export interface AopRunSummary {
   ok: number;
   failed: number;
-  /** inclui `client_not_found` (sem linha) e `quota_exceeded` */
+  /** inclui `client_not_found` (sem linha) e `quota_exceeded` (cota ou teto de excedente) */
   skipped: number;
   /** já executado neste `fireAt` (reentrega/réplica): nada rodou nem foi cobrado */
   alreadyRan: number;
@@ -142,6 +156,8 @@ export class AopRunner {
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(AOP_LOGGER) private readonly logger: AopLogger,
     @Inject(StreamsService) private readonly streams: Pick<StreamsService, "publish">,
+    @Inject(CreditsService)
+    private readonly credits: Pick<CreditsService, "reserve" | "settle" | "release">,
   ) {}
 
   /** Executa o AOP para cada cliente (sequencial, até `AOP_MAX_CLIENTS`). */
@@ -290,8 +306,16 @@ export class AopRunner {
       if (!(err instanceof QuotaExceededError)) throw err;
       return (await skipQuota()) ?? { status: "already_ran", failureCode: null };
     }
+    let reservation: Reservation;
+    try {
+      reservation = await this.credits.reserve(quotaTenant.tenantId, RESERVE_CREDITS.aop);
+    } catch (err) {
+      await this.refund(quotaTenant, aop.id, clientId);
+      if (!(err instanceof OverageCapReachedError)) throw err;
+      return (await skipQuota()) ?? { status: "already_ran", failureCode: null };
+    }
 
-    let settled = false; // cota consumida (cobrado) ou já devolvida
+    let settled = false; // cota e créditos consumidos (cobrado) ou já devolvidos
     try {
       const started = this.clock();
       const ids = { tenantId: quotaTenant.tenantId, aopId: aop.id, clientId };
@@ -316,6 +340,7 @@ export class AopRunner {
 
       if (outputs.every(([, out]) => isAgentFailure(out))) {
         await this.refund(quotaTenant, aop.id, clientId);
+        await this.credits.release(reservation); // melhor esforço, nunca lança
         settled = true;
         const row = await this.insertUnbilled(
           { ...base, status: "failed" },
@@ -329,8 +354,9 @@ export class AopRunner {
 
       const agents = [...aop.agents];
       const workType = classifyWork(agents);
+      let actual: ActualCredits;
       try {
-        await this.db.tx(async (tx) => {
+        actual = await this.db.tx(async (tx) => {
           const record = await this.billing.record({ tx, clientId, workType, agents, durationMs });
           const review = await this.watchtower.review({
             tx,
@@ -351,15 +377,20 @@ export class AopRunner {
             auditId: review.auditId,
           });
           if (row === null) throw new AlreadyRanError();
+          return actualCredits(record);
         });
       } catch (err) {
         if (!(err instanceof AlreadyRanError)) throw err;
         return { status: "already_ran", failureCode: null };
       }
       settled = true;
+      await this.credits.settle(reservation, actual); // melhor esforço, nunca lança
       return { status: "ok", failureCode: null };
     } finally {
-      if (!settled) await this.refund(quotaTenant, aop.id, clientId);
+      if (!settled) {
+        await this.refund(quotaTenant, aop.id, clientId);
+        await this.credits.release(reservation); // melhor esforço, nunca lança
+      }
     }
   }
 

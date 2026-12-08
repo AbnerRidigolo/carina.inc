@@ -1,6 +1,8 @@
 /**
  * Cálculo da fatura (spec 2026-12-01-mensalidade, §4.1–4.3) em decimal exato. Preço do excedente e
- * fees entram sem arredondar; só os totais monetários saem com 2 casas (meio para cima), no fim.
+ * fees entram sem arredondar; cada componente exibido (excedente, fees, mensalidade) sai com 2 casas
+ * (meio para cima) no fim da sua conta, e o total é a soma desses componentes já arredondados: a
+ * fatura sempre fecha (total = soma do que ela mostra).
  */
 import type { WorkType } from "@carina/shared";
 import { ExactDecimal } from "./exact-decimal.js";
@@ -24,8 +26,9 @@ export interface InvoiceTotals {
   lines: InvoiceLineInput[];
 }
 
-const money = (d: InstanceType<typeof ExactDecimal>): string =>
-  d.toDecimalPlaces(2, ExactDecimal.ROUND_HALF_UP).toFixed(2);
+type Exact = InstanceType<typeof ExactDecimal>;
+
+const cents = (d: Exact): Exact => d.toDecimalPlaces(2, ExactDecimal.ROUND_HALF_UP);
 
 export function computeInvoice(input: {
   terms: PlanTerms;
@@ -34,17 +37,19 @@ export function computeInvoice(input: {
   const { terms, lines } = input;
   const creditsUsed = lines.reduce((sum, l) => sum + l.credits, 0);
   const overageCredits = Math.max(0, creditsUsed - terms.includedCredits);
-  const overage = new ExactDecimal(terms.overagePriceBrl).mul(overageCredits);
-  const fees = lines.reduce((sum, l) => sum.plus(new ExactDecimal(l.feeBrl)), new ExactDecimal(0));
-  const monthlyFee = new ExactDecimal(terms.monthlyFeeBrl);
+  const overage = cents(new ExactDecimal(terms.overagePriceBrl).mul(overageCredits));
+  const fees = cents(
+    lines.reduce((sum, l) => sum.plus(new ExactDecimal(l.feeBrl)), new ExactDecimal(0)),
+  );
+  const monthlyFee = cents(new ExactDecimal(terms.monthlyFeeBrl));
   return {
     creditsUsed,
     includedCredits: terms.includedCredits,
     overageCredits,
-    overageBrl: money(overage),
-    executionFeesBrl: money(fees),
-    monthlyFeeBrl: money(monthlyFee),
-    totalBrl: money(monthlyFee.plus(overage).plus(fees)),
+    overageBrl: overage.toFixed(2),
+    executionFeesBrl: fees.toFixed(2),
+    monthlyFeeBrl: monthlyFee.toFixed(2),
+    totalBrl: monthlyFee.plus(overage).plus(fees).toFixed(2),
     lines,
   };
 }

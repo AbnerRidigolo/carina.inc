@@ -58,6 +58,43 @@ describe("planTerms", () => {
     ).toThrow(ValidationError);
   });
 
+  it("enterprise com contrato malformado é erro (valores decimais não negativos, créditos inteiros)", () => {
+    const valido = {
+      contractFeeBrl: "15000.00",
+      contractCredits: 10000,
+      contractOverageBrl: "1.50",
+    };
+    const invalidos = [
+      { contractFeeBrl: "-1.00" },
+      { contractFeeBrl: "abc" },
+      { contractFeeBrl: "1.234" },
+      { contractFeeBrl: "1e3" },
+      { contractFeeBrl: "" },
+      { contractOverageBrl: "-0.50" },
+      { contractOverageBrl: "NaN" },
+      { contractOverageBrl: " 1.50" },
+      { contractCredits: -1 },
+      { contractCredits: 1.5 },
+      { contractCredits: Number.NaN },
+      { contractCredits: Number.POSITIVE_INFINITY },
+    ];
+    for (const over of invalidos) {
+      expect(
+        () => planTerms({ plan: "enterprise", ...valido, ...over }),
+        JSON.stringify(over),
+      ).toThrow(ValidationError);
+    }
+    // Sem casas decimais e zero são válidos (Prisma.Decimal.toString() não mantém os zeros).
+    expect(
+      planTerms({
+        plan: "enterprise",
+        contractFeeBrl: "0",
+        contractCredits: 0,
+        contractOverageBrl: "2",
+      }),
+    ).toMatchObject({ monthlyFeeBrl: "0", includedCredits: 0, overagePriceBrl: "2" });
+  });
+
   it("plano desconhecido é erro", () => {
     expect(() => planTerms({ plan: "free", ...semContrato })).toThrow(ValidationError);
   });

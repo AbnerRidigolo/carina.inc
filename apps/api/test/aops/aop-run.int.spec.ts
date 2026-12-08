@@ -45,7 +45,7 @@ describe("AOPs: execução no worker (AopJob + AopRunner, LLM mock)", () => {
     const tenantId = randomUUID();
     tenants.push(tenantId);
     await migratorSql(
-      `INSERT INTO tenant (id, name, plan, monthly_quota) VALUES ($1, 'AOP run', 'pro', $2)`,
+      `INSERT INTO tenant (id, name, plan, monthly_quota) VALUES ($1, 'AOP run', 'essencial', $2)`,
       [tenantId, monthlyQuota],
     );
     const clients: Record<string, string> = {};

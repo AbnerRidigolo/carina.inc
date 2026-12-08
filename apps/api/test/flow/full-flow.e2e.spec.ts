@@ -111,7 +111,7 @@ describe("fluxo completo: chat → aprovação → execução única, cobrada e 
 
     // Um segundo tenant, para a checagem de isolamento.
     const [other] = await migratorSql<{ id: string }>(
-      `INSERT INTO tenant (name, plan, rpm, monthly_quota) VALUES ('Outro', 'pro', 1000, 0) RETURNING id`,
+      `INSERT INTO tenant (name, plan, rpm, monthly_quota) VALUES ('Outro', 'essencial', 1000, 0) RETURNING id`,
     );
     const generated = generateApiKey();
     await migratorSql(

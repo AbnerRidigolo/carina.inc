@@ -56,7 +56,7 @@ describe("computeInvoice", () => {
     expect(r.lines).toEqual(lines);
   });
 
-  it("arredondamento só no fim (preço com mais de 2 casas)", () => {
+  it("cada componente arredonda no fim da sua conta (preço com mais de 2 casas)", () => {
     const terms: PlanTerms = {
       plan: "enterprise",
       monthlyFeeBrl: "100.00",
@@ -70,8 +70,31 @@ describe("computeInvoice", () => {
       lines: [{ workType: "query", count: 3, credits: 3, feeBrl: "0.005" }],
     });
     expect(r.overageBrl).toBe("1.00");
-    // fee 0,005 + mensalidade 100 + excedente 0,999 = 101,004 → 101,00
-    expect(r.totalBrl).toBe("101.00");
+    expect(r.executionFeesBrl).toBe("0.01");
+    expect(r.monthlyFeeBrl).toBe("100.00");
+    // A fatura fecha: o total é a soma dos componentes exibidos (1,00 + 0,01 + 100,00 = 101,01),
+    // não o arredondamento da soma sem arredondar (101,004 → 101,00).
+    expect(r.totalBrl).toBe("101.01");
+  });
+
+  it("o total é sempre a soma dos componentes exibidos", () => {
+    const terms: PlanTerms = {
+      plan: "enterprise",
+      monthlyFeeBrl: "0.005",
+      includedCredits: 0,
+      overagePriceBrl: "0.000001",
+      defaultCapBrl: null,
+    };
+    const r = computeInvoice({
+      terms,
+      lines: [
+        { workType: "query", count: 5000, credits: 5000, feeBrl: "0.004" },
+        { workType: "execution", count: 1, credits: 20, feeBrl: "0.001" },
+      ],
+    });
+    // excedente 5020 × 0,000001 = 0,00502 → 0,01; fees 0,005 → 0,01; mensalidade 0,005 → 0,01
+    expect([r.overageBrl, r.executionFeesBrl, r.monthlyFeeBrl]).toEqual(["0.01", "0.01", "0.01"]);
+    expect(r.totalBrl).toBe("0.03");
   });
 });
 

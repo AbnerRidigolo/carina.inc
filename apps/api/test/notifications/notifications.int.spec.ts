@@ -130,9 +130,9 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
   beforeAll(async () => {
     await migratorSql(
       `INSERT INTO tenant (id, name, plan, suspended_at) VALUES
-         ($1, 'Notif A', 'pro', NULL), ($2, 'Notif B', 'pro', NULL), ($3, 'Notif cheio', 'pro', NULL),
-         ($4, 'Notif corrida', 'pro', NULL), ($5, 'Notif suspenso', 'pro', now()),
-         ($6, 'Notif sem vencida', 'pro', NULL), ($7, 'Notif vencida', 'pro', NULL)`,
+         ($1, 'Notif A', 'essencial', NULL), ($2, 'Notif B', 'essencial', NULL), ($3, 'Notif cheio', 'essencial', NULL),
+         ($4, 'Notif corrida', 'essencial', NULL), ($5, 'Notif suspenso', 'essencial', now()),
+         ($6, 'Notif sem vencida', 'essencial', NULL), ($7, 'Notif vencida', 'essencial', NULL)`,
       [
         tenantA,
         tenantB,
@@ -507,7 +507,10 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
 
   it("subscribedDestinations traz só os ligados que assinam o tipo", async () => {
     const t = randomUUID();
-    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif assin', 'pro')`, [t]);
+    await migratorSql(
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif assin', 'essencial')`,
+      [t],
+    );
     const alert = await create(t, webhookInput({ events: ["monitor.alert"] }));
     const both = await create(t, emailInput({ events: ["monitor.alert", "action.executed"] }));
     const off = await create(t, webhookInput({ events: ["monitor.alert"] }));
@@ -525,7 +528,10 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
 
   it("dois claimDue concorrentes não pegam a mesma linha", async () => {
     const t = randomUUID();
-    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif claim', 'pro')`, [t]);
+    await migratorSql(
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif claim', 'essencial')`,
+      [t],
+    );
     const sealed = box.seal("whsec_claim");
     const hook = await create(t, webhookInput({ secretSealed: sealed }));
     const mail = await create(t, emailInput());
@@ -588,7 +594,10 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
 
   it("posse vencida volta a ser reivindicada", async () => {
     const t = randomUUID();
-    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif posse', 'pro')`, [t]);
+    await migratorSql(
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif posse', 'essencial')`,
+      [t],
+    );
     const hook = await create(t);
     await enqueueOne(t, hook.id);
     const now = new Date(Date.now() + 1_000);
@@ -605,7 +614,10 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
 
   it("complete com posse vencida não sobrescreve a reivindicação seguinte (fencing por attempts)", async () => {
     const t = randomUUID();
-    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif cerca', 'pro')`, [t]);
+    await migratorSql(
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif cerca', 'essencial')`,
+      [t],
+    );
     const hook = await create(t);
     await enqueueOne(t, hook.id);
     const now = new Date(Date.now() + 1_000);
@@ -642,7 +654,9 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
 
   it("complete grava sent, pending com nova espera e failed com código", async () => {
     const t = randomUUID();
-    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif fim', 'pro')`, [t]);
+    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif fim', 'essencial')`, [
+      t,
+    ]);
     const hook = await create(t);
     for (let i = 0; i < 3; i++) await enqueueOne(t, hook.id);
     const now = new Date(Date.now() + 1_000);
@@ -714,7 +728,9 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
 
   it("listDeliveries pagina do mais novo e recusa cursor inválido", async () => {
     const t = randomUUID();
-    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif pág', 'pro')`, [t]);
+    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif pág', 'essencial')`, [
+      t,
+    ]);
     const hook = await create(t);
     const other = await create(t, emailInput());
     const eventIds: string[] = [];
@@ -748,7 +764,10 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
 
   it("lastTestAt devolve o ping mais recente do destino", async () => {
     const t = randomUUID();
-    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif ping', 'pro')`, [t]);
+    await migratorSql(
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif ping', 'essencial')`,
+      [t],
+    );
     const hook = await create(t);
     expect(await inTx(t, (tx) => repo.lastTestAt(tx, hook.id))).toBeNull();
     await enqueueOne(t, hook.id, randomUUID(), "monitor.alert");
@@ -762,9 +781,10 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
 
   it("expireStale marca expired só o que passou de 24 h", async () => {
     const t = randomUUID();
-    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif expira', 'pro')`, [
-      t,
-    ]);
+    await migratorSql(
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif expira', 'essencial')`,
+      [t],
+    );
     const hook = await create(t);
     const [old, fresh, oldSent] = [randomUUID(), randomUUID(), randomUUID()];
     for (const e of [old, fresh, oldSent]) await enqueueOne(t, hook.id, e);
@@ -805,7 +825,7 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
     // Tenant só com uma entrega enviada de 31 dias: o job nunca o visita por dueTenantIds.
     const sentOnly = randomUUID();
     await migratorSql(
-      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif purga enviada', 'pro')`,
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif purga enviada', 'essencial')`,
       [sentOnly],
     );
     const hookS = await create(sentOnly);
@@ -821,7 +841,7 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
     // Tenant suspenso com entrega de 31 dias (gravada como dono).
     const suspended = randomUUID();
     await migratorSql(
-      `INSERT INTO tenant (id, name, plan, suspended_at) VALUES ($1, 'Notif purga susp', 'pro', now())`,
+      `INSERT INTO tenant (id, name, plan, suspended_at) VALUES ($1, 'Notif purga susp', 'essencial', now())`,
       [suspended],
     );
     const [destX] = await asOwner<{ id: string }>(
@@ -841,7 +861,10 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
 
     // Tenant comum: uma de 31 dias (falha) e uma de 29 dias (fica).
     const t = randomUUID();
-    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif purga', 'pro')`, [t]);
+    await migratorSql(
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif purga', 'essencial')`,
+      [t],
+    );
     const hook = await create(t);
     const [old, recent] = [randomUUID(), randomUUID()];
     await enqueueOne(t, hook.id, old);
@@ -890,9 +913,10 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
 
   it("remover destino apaga entregas", async () => {
     const t = randomUUID();
-    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif cascata', 'pro')`, [
-      t,
-    ]);
+    await migratorSql(
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Notif cascata', 'essencial')`,
+      [t],
+    );
     const hook = await create(t);
     const keep = await create(t, emailInput());
     await enqueueOne(t, hook.id);

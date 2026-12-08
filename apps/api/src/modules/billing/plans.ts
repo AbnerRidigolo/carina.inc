@@ -44,7 +44,15 @@ const CATALOG = {
   },
 } as const;
 
-/** Condições do plano do tenant. Plano fora do catálogo ou enterprise sem contrato completo → erro. */
+// Formatos que as colunas do contrato (numeric(18,2) e int, CHECK >= 0 na migração 0014) podem
+// devolver: decimal sem sinal nem expoente. O excedente aceita até 6 casas (SubscriptionPlanSchema).
+const CONTRACT_FEE_RE = /^\d{1,16}(\.\d{1,2})?$/;
+const CONTRACT_OVERAGE_RE = /^\d{1,16}(\.\d{1,6})?$/;
+
+/**
+ * Condições do plano do tenant. Plano fora do catálogo, enterprise sem contrato completo ou com
+ * valor malformado (negativo, não decimal, créditos não inteiros) → ValidationError.
+ */
 export function planTerms(tenant: TenantPlanFields): PlanTerms {
   if (tenant.plan === "essencial" || tenant.plan === "profissional") {
     return { plan: tenant.plan, ...CATALOG[tenant.plan] };
@@ -55,6 +63,14 @@ export function planTerms(tenant: TenantPlanFields): PlanTerms {
       throw new ValidationError(
         "Plano enterprise exige mensalidade, créditos e excedente contratados",
       );
+    }
+    if (
+      !CONTRACT_FEE_RE.test(contractFeeBrl) ||
+      !CONTRACT_OVERAGE_RE.test(contractOverageBrl) ||
+      !Number.isSafeInteger(contractCredits) ||
+      contractCredits < 0
+    ) {
+      throw new ValidationError("Contrato enterprise com valor malformado");
     }
     return {
       plan: "enterprise",

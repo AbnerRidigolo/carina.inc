@@ -640,6 +640,30 @@ describe("Inbox (int)", () => {
       expect(await redis.get(key)).toBe("500");
     });
 
+    it("falha transitória na reserva de créditos: a cerca é desfeita e o erro sobe; a próxima tentativa executa e cobra uma vez", async () => {
+      const spy = vi.fn(async () => ({ ok: true }));
+      registry.register("place_trade", spy);
+      const credits = t.app.get(CreditsService);
+      vi.spyOn(credits, "reserve").mockRejectedValueOnce(new Error("redis fora"));
+      const id = await approved(A);
+
+      await expect(asTenantOnly(A, () => inbox.executeOnce(id))).rejects.toThrow("redis fora");
+      expect(spy).not.toHaveBeenCalled();
+      expect(await exec(A, id)).toBeUndefined();
+      expect(await usage(A)).toEqual([]);
+      expect((await events("inbox.events")).filter((x) => x.type === "approval.executed")).toEqual(
+        [],
+      );
+
+      // Redis de volta: a reentrega (reconciliação) executa normalmente.
+      await expect(asTenantOnly(A, () => inbox.executeOnce(id))).resolves.toMatchObject({
+        status: "succeeded",
+      });
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(await usage(A)).toHaveLength(1);
+      expect(await redis.get(creditsKey(A.tenantId, monthKey(Date.now())))).toBe("20");
+    });
+
     it("ação sem executor registrado: failed, sem cobrança", async () => {
       const id = await approved(A, { action: "pix_out" });
       const res = await asTenantOnly(A, () => inbox.executeOnce(id));

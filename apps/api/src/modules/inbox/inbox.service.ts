@@ -36,10 +36,11 @@
  * excedente atingido → a própria linha `started` vira `failed` (resultado
  * `{ code: "overage_cap_reached" }`), o executor não roda, nada é cobrado e `approval.executed
  * failed` é publicado: uma ordem aprovada não fica esperando o mês virar para executar depois, fora
- * do contexto em que foi aprovada. Outra falha da reserva (ex.: Redis fora) também fecha como
- * `failed` (o executor certamente não rodou), em vez de deixar `started` virar needs_review.
- * Cobrado → a reserva é acertada para os créditos do registro (`settle`); qualquer outro desfecho
- * (failed, needs_review, erro) → estornada (`release`).
+ * do contexto em que foi aprovada. Só o teto é terminal: uma falha transitória da reserva (ex.:
+ * Redis fora) apaga a própria linha `started` (nada executou) e relança, e a aprovação volta a ser
+ * retomada/reconciliada como antes do recurso de créditos. Cobrado → a reserva é acertada para os
+ * créditos do registro (`settle`); qualquer outro desfecho (failed, needs_review, erro) → estornada
+ * (`release`).
  *
  * Eventos (`approval.created`, `resume`, `approval.executed`) saem sempre DEPOIS do commit e em
  * melhor esforço: a falha é registrada (só ids) e não desfaz o que o banco já confirmou. O banco é a
@@ -61,7 +62,6 @@ import { TenantContext } from "../../core/context/tenant-context.js";
 import { TenantPrismaService } from "../../core/database/tenant-prisma.service.js";
 import {
   ApprovalConflictError,
-  DomainError,
   NotFoundError,
   OverageCapReachedError,
   ValidationError,
@@ -536,13 +536,16 @@ export class InboxService {
     const clientId = claimed[0]?.client_id;
     if (clientId === undefined) return { status: "skipped" };
 
-    // 1b. Créditos do pior caso, já com a cerca: teto atingido (ou falha da reserva) fecha a
-    // própria linha `started` como `failed`, sem executar nem cobrar.
+    // 1b. Créditos do pior caso, já com a cerca: teto atingido fecha a própria linha `started` como
+    // `failed`; falha transitória desfaz a cerca e sobe (o thread segue pendente e é retomado).
     let reservation: Reservation;
     try {
       reservation = await this.credits.reserve(tenantId, RESERVE_CREDITS.execution);
     } catch (err) {
-      return this.failUnreserved(tenantId, clientId, id, err);
+      if (err instanceof OverageCapReachedError)
+        return this.failOverCap(tenantId, clientId, id, err);
+      await this.releaseFence(tenantId, clientId, id, startedAt, err);
+      throw err;
     }
     let outcome: { result: ExecuteResult; charged?: ActualCredits };
     try {
@@ -557,37 +560,28 @@ export class InboxService {
   }
 
   /**
-   * A reserva de créditos falhou depois da cerca: o executor NÃO rodou, então `started` → `failed`
-   * (resultado com o código: `overage_cap_reached` no teto) e `approval.executed failed`. Nunca
+   * Teto de excedente atingido depois da cerca: o executor NÃO rodou, então `started` → `failed`
+   * (resultado `{ error, code: "overage_cap_reached" }`) e `approval.executed failed`. Nunca
    * reexecuta (a cerca fica). Se a linha já saiu de `started` (job), o estado real é needs_review.
    */
-  private async failUnreserved(
+  private async failOverCap(
     tenantId: string,
     clientId: string,
     id: string,
-    err: unknown,
+    err: OverageCapReachedError,
   ): Promise<ExecuteResult> {
-    const capped = err instanceof OverageCapReachedError;
-    const ids = { tenantId, clientId, approvalId: id };
-    if (capped) {
-      this.logger.warn({
-        msg: "Execução recusada: teto de excedente do mês atingido (sem cobrança)",
-        ...ids,
-      });
-    } else {
-      this.logger.error({
-        msg: "Falha ao reservar créditos da execução (sem executar)",
-        err,
-        ...ids,
-      });
-    }
-    const code = err instanceof DomainError ? err.code : "credits_reservation_failed";
+    this.logger.warn({
+      msg: "Execução recusada: teto de excedente do mês atingido (sem cobrança)",
+      tenantId,
+      clientId,
+      approvalId: id,
+    });
     const confirmed = await this.db.tx(async (tx) => {
       const upd = await tx.executedAction.updateMany({
         where: { approvalRequestId: id, status: "started" },
         data: {
           status: "failed",
-          result: { error: errMessage(err), code },
+          result: { error: err.message, code: err.code },
           finishedAt: new Date(this.clock()),
         },
       });
@@ -596,6 +590,42 @@ export class InboxService {
     if (!confirmed) return { status: "needs_review" };
     await this.publishExecuted(tenantId, clientId, id, "failed");
     return { status: "failed" };
+  }
+
+  /**
+   * Falha transitória na reserva de créditos (ex.: Redis fora) depois da cerca: o executor NÃO
+   * rodou, então a própria linha `started` (a NOSSA: mesmo `started_at`) é apagada e a aprovação
+   * volta a "approved sem execução", como antes do recurso de créditos; quem chamou relança e a
+   * retomada/reconciliação tenta de novo. Se nem o DELETE der certo, a linha segue `started` e o
+   * job a marca needs_review (o caminho de hoje para qualquer queda depois da cerca).
+   */
+  private async releaseFence(
+    tenantId: string,
+    clientId: string,
+    id: string,
+    startedAt: string,
+    cause: unknown,
+  ): Promise<void> {
+    const ids = { tenantId, clientId, approvalId: id };
+    this.logger.error({
+      msg: "Falha ao reservar créditos da execução; cerca desfeita, nada executado",
+      err: cause,
+      ...ids,
+    });
+    try {
+      await this.db.tx(
+        (tx) => tx.$executeRaw`
+          DELETE FROM executed_action
+           WHERE approval_request_id = ${id} AND status = 'started'
+             AND started_at = ${startedAt}::timestamptz`,
+      );
+    } catch (err) {
+      this.logger.error({
+        msg: "Falha ao desfazer a cerca da execução; a reconciliação a marca needs_review",
+        err,
+        ...ids,
+      });
+    }
   }
 
   /**

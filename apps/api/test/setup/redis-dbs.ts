@@ -64,19 +64,26 @@ export const REDIS_DBS = {
  * - aops/aop-run.int.spec.ts divide com app/app-graph.int.spec.ts pelo mesmo motivo; chama o
  *   handler do AopJob direto (não consome `jobs`) e só apaga `aops:*`, as chaves de cota dos
  *   próprios tenants e as próprias entradas de `notifications` (lidas filtrando pelo tenant).
+ * - billing/credits.int.spec.ts divide com app/app-graph.int.spec.ts pelo mesmo motivo; só grava e
+ *   apaga as chaves `credits:` dos próprios tenants.
  * - notifications/notifications.e2e.spec.ts divide com routes/route-scopes.e2e.spec.ts, que só sobe
  *   o AppModule sem workers e enumera rotas; as notificações também sobem sem workers e só usam o
  *   lock `notify:tick` (na volta do job chamada pelo teste), as chaves de limite dos próprios
  *   tenants e, no bloco da costura, o stream `notifications` com o grupo `notify` (não o `jobs`),
  *   com eventos só dos próprios tenants.
+ * - billing/credits.e2e.spec.ts divide com billing/billing.e2e.spec.ts, que não lê nem grava chaves
+ *   (só o rate limit dos próprios tenants); o teto só lê e apaga as chaves `credits:`/`quota:` dos
+ *   próprios tenants e sobe sem workers.
  */
 export const SHARED_REDIS_DBS = {
   int: {
     "monitor/monitor.int.spec.ts": "app/app-graph.int.spec.ts",
     "aops/aop-run.int.spec.ts": "app/app-graph.int.spec.ts",
+    "billing/credits.int.spec.ts": "app/app-graph.int.spec.ts",
   },
   e2e: {
     "notifications/notifications.e2e.spec.ts": "routes/route-scopes.e2e.spec.ts",
+    "billing/credits.e2e.spec.ts": "billing/billing.e2e.spec.ts",
   },
 } as const satisfies {
   int: Record<string, keyof (typeof REDIS_DBS)["int"]>;

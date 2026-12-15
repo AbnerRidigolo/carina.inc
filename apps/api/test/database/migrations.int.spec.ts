@@ -19,7 +19,7 @@ describe("migrações: papéis, grants e RLS (conectado como carina_app)", () =>
   beforeAll(async () => {
     await migratorSql(
       `INSERT INTO tenant (id, name, plan, rpm, monthly_quota)
-       VALUES ($1, 'Tenant A', 'pro', 120, 1000), ($2, 'Tenant B', 'free', 60, 0)`,
+       VALUES ($1, 'Tenant A', 'essencial', 120, 1000), ($2, 'Tenant B', 'essencial', 60, 0)`,
       [tenantA, tenantB],
     );
     await migratorSql(
@@ -138,7 +138,7 @@ describe("migrações: papéis, grants e RLS (conectado como carina_app)", () =>
     const suspended = randomUUID();
     const suspendedHash = sha256(`sk-live-${randomUUID()}`);
     await migratorSql(
-      `INSERT INTO tenant (id, name, plan, rpm, monthly_quota) VALUES ($1, 'Suspenso', 'pro', 60, 0)`,
+      `INSERT INTO tenant (id, name, plan, rpm, monthly_quota) VALUES ($1, 'Suspenso', 'essencial', 60, 0)`,
       [suspended],
     );
     await migratorSql(
@@ -186,9 +186,10 @@ describe("migrações: papéis, grants e RLS (conectado como carina_app)", () =>
                        scopes text[], label text, revoked_at timestamptz, created_at timestamptz)`);
       await c.query(`CREATE TEMP TABLE tenant (id uuid, name text, plan text, rpm int,
                        monthly_quota int, created_at timestamptz)`);
-      await c.query(`INSERT INTO pg_temp.tenant VALUES ($1, 'Forjado', 'pro', 9999, 0, now())`, [
-        forgedTenant,
-      ]);
+      await c.query(
+        `INSERT INTO pg_temp.tenant VALUES ($1, 'Forjado', 'essencial', 9999, 0, now())`,
+        [forgedTenant],
+      );
       await c.query(
         `INSERT INTO pg_temp.api_key VALUES ($4, $1, $2, 'x', ARRAY['admin'], NULL, NULL, now()),
                                             ($5, $1, $3, 'x', ARRAY['admin'], NULL, NULL, now())`,
@@ -232,10 +233,12 @@ describe("migrações: papéis, grants e RLS (conectado como carina_app)", () =>
       "aop_run",
       "approval_request",
       "audit_event",
+      "billing_config",
       "client",
       "executed_action",
       "import_file",
       "import_job",
+      "invoice",
       "kg_chunk",
       "kg_document",
       "kg_entity",
@@ -277,6 +280,7 @@ describe("migrações: papéis, grants e RLS (conectado como carina_app)", () =>
     expect(fns.map((f) => f.name)).toEqual([
       "active_tenant_ids",
       "aop_tenant_ids",
+      "billing_tenants_to_close",
       "import_cleanup_tenant_ids",
       "monitor_tenant_ids",
       "notification_due_tenant_ids",
@@ -329,7 +333,7 @@ describe("migração 0007_imports: import_job (opções, falha, progresso) e imp
     );
 
   beforeAll(async () => {
-    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Tenant I', 'pro')`, [
+    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Tenant I', 'essencial')`, [
       tenantId,
     ]);
     await migratorSql(

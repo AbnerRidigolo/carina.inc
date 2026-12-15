@@ -110,8 +110,8 @@ describe("Monitor de carteira: portfolio_alert e MonitorRepository (carina_app, 
   beforeAll(async () => {
     await migratorSql(
       `INSERT INTO tenant (id, name, plan, suspended_at) VALUES
-         ($1, 'Monitor A', 'pro', NULL), ($2, 'Monitor B', 'pro', NULL),
-         ($3, 'Monitor suspenso', 'pro', now()), ($4, 'Monitor só caixa', 'pro', NULL)`,
+         ($1, 'Monitor A', 'essencial', NULL), ($2, 'Monitor B', 'essencial', NULL),
+         ($3, 'Monitor suspenso', 'essencial', now()), ($4, 'Monitor só caixa', 'essencial', NULL)`,
       [tenantA, tenantB, tenantSuspenso, tenantSoCaixa],
     );
     const client = (tenantId: string, id: string, ext: string) =>
@@ -475,8 +475,8 @@ describe("MonitorJob: ciclo completo (Postgres + Redis, provedor forjado)", () =
     job = t.app.get(MonitorJob);
 
     await migratorSql(
-      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Monitor job 1', 'pro'),
-                                                 ($2, 'Monitor job 2', 'pro')`,
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Monitor job 1', 'essencial'),
+                                                 ($2, 'Monitor job 2', 'essencial')`,
       [tenantM1, tenantM2],
     );
     const seed = async (tenantId: string, clientId: string, codes: string[]) => {

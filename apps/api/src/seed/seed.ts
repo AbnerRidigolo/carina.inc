@@ -3,9 +3,9 @@
  * `seed`). Idempotente: rodar de novo deixa o mesmo estado.
  *
  * 1. Com o papel carina_migrator (MIGRATION_DATABASE_URL; `tenant` e `api_key` não têm RLS e o
- *    carina_app nem enxerga `api_key`): tenant `demo` de id FIXO (`DEMO_TENANT.id`; rpm 120,
- *    cota 0 = ilimitada) e as duas chaves, gravadas só como sha256 (o mesmo `hashApiKey` do
- *    ApiKeyGuard):
+ *    carina_app nem enxerga `api_key`): tenant `demo` de id FIXO (`DEMO_TENANT.id`; plano
+ *    profissional com o teto padrão; rpm 120, cota 0 = ilimitada) e as duas chaves, gravadas só
+ *    como sha256 (o mesmo `hashApiKey` do ApiKeyGuard):
  *    - DEMO_APP_KEY: `chat` + `data:write` (o app parceiro: conversa e envia dados);
  *    - DEMO_APPROVER_KEY: `chat` + `inbox:decide` (quem aprova ações irreversíveis).
  *    Uma chave antiga com o mesmo rótulo e outro valor (o env mudou) é revogada.
@@ -50,7 +50,7 @@ export const DEFAULT_DEMO_APPROVER_KEY = "sk-live-demoapprover000000000000000000
 export const DEMO_TENANT = {
   id: "de300000-0000-4000-8000-000000000001",
   name: "demo",
-  plan: "demo",
+  plan: "profissional",
   rpm: 120,
   monthlyQuota: 0,
 } as const;
@@ -181,12 +181,18 @@ async function upsertTenantAndKeys(
     await client.query("BEGIN");
     await client.query("SELECT pg_advisory_xact_lock($1)", [SEED_LOCK_ID]);
     // Upsert pelo id fixo: cria na primeira vez; depois reaplica nome, plano e limites. Nunca mexe
-    // em `suspended_at`: suspender é decisão de operação, e rodar o seed de novo não a desfaz.
+    // em `suspended_at`: suspender é decisão de operação, e rodar o seed de novo não a desfaz. O
+    // teto de excedente padrão do plano vem do trigger da 0014 (teto NULL sem uncapped): na
+    // criação, e quando o plano muda (ex.: banco migrado pela 0014, onde o antigo `demo` virou
+    // essencial) o teto volta a NULL para o trigger pôr o do plano novo. Um teto mudado depois, com
+    // o plano igual, fica.
     const upsertedTenant = await client.query<{ id: string }>(
       `INSERT INTO tenant (id, name, plan, rpm, monthly_quota) VALUES ($1, $2, $3, $4, $5)
        ON CONFLICT (id) DO UPDATE
          SET name = EXCLUDED.name, plan = EXCLUDED.plan, rpm = EXCLUDED.rpm,
-             monthly_quota = EXCLUDED.monthly_quota
+             monthly_quota = EXCLUDED.monthly_quota,
+             overage_cap_brl = CASE WHEN tenant.plan IS DISTINCT FROM EXCLUDED.plan
+                                    THEN NULL ELSE tenant.overage_cap_brl END
        RETURNING id`,
       [
         DEMO_TENANT.id,

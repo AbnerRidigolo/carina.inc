@@ -159,6 +159,17 @@ export const EnvSchema = z
      * dela, sem valor, usa uma chave de desenvolvimento fixa.
      */
     NOTIFICATIONS_ENCRYPTION_KEY: optionalSecret,
+    /**
+     * Primeiro mês (`YYYY-MM`, São Paulo) em que se emitem faturas da mensalidade. Opcional: sem
+     * ele vale `billing_config.start_month` (o mês seguinte ao da migração).
+     */
+    BILLING_START_MONTH: z.preprocess(
+      emptyToUndefined,
+      z
+        .string()
+        .regex(/^\d{4}-(0[1-9]|1[0-2])$/, "BILLING_START_MONTH precisa estar no formato YYYY-MM")
+        .optional(),
+    ),
     SMTP_HOST: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
     SMTP_PORT: z.preprocess(
       emptyToUndefined,

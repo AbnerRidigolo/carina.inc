@@ -88,6 +88,20 @@ export class QuotaExceededError extends DomainError {
     super(message, retryAfterSeconds);
   }
 }
+/**
+ * Teto de excedente do mês atingido (spec 2026-12-01-mensalidade §4.4): a resolução não roda nem é
+ * cobrada. Mesmo formato do 429 de cota; `Retry-After` = segundos até o próximo mês (São Paulo).
+ */
+export class OverageCapReachedError extends DomainError {
+  readonly code = "overage_cap_reached";
+  readonly status = 429;
+
+  // Não é inútil: torna `retryAfterSeconds` obrigatório (a base o deixa opcional).
+  // eslint-disable-next-line @typescript-eslint/no-useless-constructor
+  constructor(message: string, retryAfterSeconds: number) {
+    super(message, retryAfterSeconds);
+  }
+}
 export class AllProvidersFailedError extends DomainError {
   readonly code = "all_providers_failed";
   readonly status = 503;

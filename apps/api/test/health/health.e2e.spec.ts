@@ -86,7 +86,7 @@ describe("boot da API (createApiApp)", () => {
 
     const createTenant = async (name: string, rpm: number) => {
       const [tenant] = await migratorSql<{ id: string }>(
-        `INSERT INTO tenant (name, plan, rpm, monthly_quota) VALUES ($1, 'pro', $2, 0) RETURNING id`,
+        `INSERT INTO tenant (name, plan, rpm, monthly_quota) VALUES ($1, 'essencial', $2, 0) RETURNING id`,
         [name, rpm],
       );
       const id = must(tenant).id;

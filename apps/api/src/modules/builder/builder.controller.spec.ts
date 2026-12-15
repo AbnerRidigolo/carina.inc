@@ -1,9 +1,11 @@
 import type { HistoricalBar } from "@carina/shared";
 import { describe, expect, it, vi } from "vitest";
+import type { CreditsService } from "../billing/credits.service.js";
 import {
   MarketDataBusyError,
   MarketDataUnavailableError,
   NotFoundError,
+  OverageCapReachedError,
   QuotaExceededError,
   ValidationError,
 } from "../../core/errors/domain-errors.js";
@@ -51,7 +53,19 @@ function setup(
     refund?: () => Promise<void>;
   } = {},
 ) {
-  const billing = { record: vi.fn(opts.record ?? (() => Promise.resolve({}))) };
+  const billing = {
+    record: vi.fn(
+      opts.record ??
+        (() => Promise.resolve({ credits: 3, createdAt: new Date("2026-11-27T12:00:00Z") })),
+    ),
+  };
+  const credits = {
+    reserve: vi.fn((tenantId: string, n: number) =>
+      Promise.resolve({ tenantId, month: "2026-11", credits: n }),
+    ),
+    settle: vi.fn(() => Promise.resolve()),
+    release: vi.fn(() => Promise.resolve()),
+  };
   const quota = {
     reserve: vi.fn(() => Promise.resolve()),
     refund: vi.fn(opts.refund ?? (() => Promise.resolve())),
@@ -70,8 +84,9 @@ function setup(
     billing as unknown as BillingService,
     () => 0,
     quota as unknown as QuotaService,
+    credits as unknown as CreditsService,
   );
-  return { controller, billing, quota, market, repo };
+  return { controller, billing, quota, credits, market, repo };
 }
 
 describe("BuilderController.backtest", () => {
@@ -161,5 +176,45 @@ describe("BuilderController.backtest", () => {
     );
     expect(billing.record).not.toHaveBeenCalled();
     expect(quota.refund).not.toHaveBeenCalled();
+  });
+});
+
+describe("BuilderController.backtest: créditos e teto de excedente", () => {
+  it("reserva 3 créditos depois da cota e antes de cobrar; acerta para o registro", async () => {
+    const { controller, billing, quota, credits } = setup();
+    await controller.backtest(tenant, ID, { range: "1y" });
+    expect(credits.reserve).toHaveBeenCalledWith("t1", 3);
+    expect(quota.reserve.mock.invocationCallOrder[0]).toBeLessThan(
+      credits.reserve.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(credits.reserve.mock.invocationCallOrder[0]).toBeLessThan(
+      billing.record.mock.invocationCallOrder[0] ?? 0,
+    );
+    expect(credits.settle).toHaveBeenCalledWith(
+      { tenantId: "t1", month: "2026-11", credits: 3 },
+      { credits: 3, month: "2026-11" },
+    );
+    expect(credits.release).not.toHaveBeenCalled();
+  });
+
+  it("teto atingido (429 overage_cap_reached) devolve a cota e não cobra", async () => {
+    const { controller, billing, quota, credits } = setup();
+    credits.reserve.mockRejectedValueOnce(
+      new OverageCapReachedError("Teto de excedente do mês atingido", 60),
+    );
+    await expect(controller.backtest(tenant, ID, { range: "1y" })).rejects.toThrow(
+      OverageCapReachedError,
+    );
+    expect(quota.refund).toHaveBeenCalledWith(tenant);
+    expect(billing.record).not.toHaveBeenCalled();
+    expect(credits.settle).not.toHaveBeenCalled();
+  });
+
+  it("falha na cobrança estorna os créditos e repassa o erro", async () => {
+    const boom = new Error("db fora");
+    const { controller, credits } = setup({ record: () => Promise.reject(boom) });
+    await expect(controller.backtest(tenant, ID, { range: "1y" })).rejects.toBe(boom);
+    expect(credits.release).toHaveBeenCalledWith({ tenantId: "t1", month: "2026-11", credits: 3 });
+    expect(credits.settle).not.toHaveBeenCalled();
   });
 });

@@ -22,7 +22,9 @@ import { ZodValidationPipe } from "nestjs-zod";
 import { z } from "zod";
 import { TenantPrismaService } from "../../core/database/tenant-prisma.service.js";
 import { NotFoundError } from "../../core/errors/domain-errors.js";
-import { BillingService } from "../billing/billing.service.js";
+import { BillingService, type UsageRecordRow } from "../billing/billing.service.js";
+import { RESERVE_CREDITS } from "../billing/credits.js";
+import { actualCredits, CreditsService, type Reservation } from "../billing/credits.service.js";
 import { PRICE_BRL } from "../billing/pricing.js";
 import { CLOCK, type Clock } from "../limits/clock.js";
 import { QuotaService } from "../limits/quota.service.js";
@@ -51,8 +53,10 @@ type BacktestQuery = z.output<typeof BacktestQuerySchema>;
  *  3. o histórico vem do MarketService (cache e orçamento das rotas): orçamento esgotado → 503 com
  *     `Retry-After`, provedor fora → 502;
  *  4. o motor roda: sem histórico, histórico insuficiente ou fechamento não positivo → 422;
- *  5. SÓ ENTÃO reserva 1 unidade da cota mensal (esgotada → 429 com `Retry-After`) e cobra
- *     `backtest` UMA vez, com `clientId` nulo; se a cobrança falha, devolve a cota (`refund`) e
+ *  5. SÓ ENTÃO reserva 1 unidade da cota mensal (esgotada → 429 com `Retry-After`) e os créditos
+ *     (`RESERVE_CREDITS.backtest`; teto de excedente atingido → 429 `overage_cap_reached`, cota
+ *     devolvida) e cobra `backtest` UMA vez, com `clientId` nulo, acertando a reserva para os
+ *     créditos do registro; se a cobrança falha, devolve a cota (`refund`), estorna os créditos e
  *     repassa o erro.
  * Nenhum erro dos passos 1–4 reserva cota nem cobra. Logs: só ids, `kind` e contagens (nunca o
  * nome da estratégia).
@@ -68,6 +72,7 @@ export class BuilderController {
     @Inject(BillingService) private readonly billing: BillingService,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(QuotaService) private readonly quota: QuotaService,
+    @Inject(CreditsService) private readonly credits: CreditsService,
   ) {}
 
   @Post()
@@ -114,23 +119,26 @@ export class BuilderController {
     const bars = await this.market.history(symbol, query.range);
     const result = runBacktest({ kind, symbol, bars, fast, slow });
     await this.quota.reserve(tenant);
+    let reservation: Reservation;
     try {
-      await this.billing.record({
+      reservation = await this.credits.reserve(tenant.tenantId, RESERVE_CREDITS.backtest);
+    } catch (err) {
+      await this.refundQuota(tenant);
+      throw err;
+    }
+    let record: UsageRecordRow;
+    try {
+      record = await this.billing.record({
         workType: "backtest",
         agents: [],
         durationMs: Math.max(0, Math.round(this.clock() - started)),
       });
     } catch (err) {
-      await this.quota.refund(tenant).catch((refundErr: unknown) => {
-        this.logger.error({
-          msg: "Falha ao devolver a cota do backtest com erro na cobrança",
-          err: refundErr,
-          tenantId: tenant.tenantId,
-          keyId: tenant.keyId,
-        });
-      });
+      await this.refundQuota(tenant);
+      await this.credits.release(reservation); // melhor esforço, nunca lança
       throw err;
     }
+    await this.credits.settle(reservation, actualCredits(record)); // melhor esforço, nunca lança
     this.logger.log({
       msg: "Backtest executado",
       tenantId: tenant.tenantId,
@@ -145,5 +153,17 @@ export class BuilderController {
     const found = await this.db.tx((tx) => this.strategies.get(tx, id));
     if (found === null) throw new NotFoundError("Estratégia não encontrada");
     return found;
+  }
+
+  /** Devolve a cota de uma resolução que não foi cobrada; a falha só é logada (só ids). */
+  private async refundQuota(tenant: AuthTenant): Promise<void> {
+    await this.quota.refund(tenant).catch((refundErr: unknown) => {
+      this.logger.error({
+        msg: "Falha ao devolver a cota do backtest com erro na cobrança",
+        err: refundErr,
+        tenantId: tenant.tenantId,
+        keyId: tenant.keyId,
+      });
+    });
   }
 }

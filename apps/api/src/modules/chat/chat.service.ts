@@ -6,7 +6,9 @@
  *  1b. revalida a chave (`authorize`: `LiveKeyService`, cache ≤ 60 s): revogada, sem o escopo
  *     `chat` ou de tenant suspenso → `UnauthenticatedError` (nenhum turno, nada reservado). Daqui em
  *     diante vale o tenant VIVO (rpm e cota atuais), não o retrato do ticket do WebSocket;
- *  2. reserva 1 unidade da cota (`QuotaService.reserve`);
+ *  2. reserva 1 unidade da cota (`QuotaService.reserve`, limite técnico) e o pior caso do turno em
+ *     créditos (`CreditsService.reserve`, `RESERVE_CREDITS.chat`): teto de excedente atingido →
+ *     `OverageCapReachedError` (429), com a cota devolvida, sem turno e sem cobrança;
  *  3. resolve o cliente final (`create: true`);
  *  4. monta o `threadId`: o recebido precisa ser `${tenantId}:${clientUuid}:<id>` (senão
  *     `NotFoundError`, sem dizer se o thread existe em outro lugar); sem `threadId`, gera um novo;
@@ -17,9 +19,11 @@
  *  7. no fim, numa `tx`: `usage_record` (`classifyWork(plan.agents)`) e `audit_event`
  *     (`WatchtowerService.review` sobre a resposta inteira já montada: `answer` + resultados
  *     serializados; o streaming de tokens NÃO é revisado pedaço a pedaço);
+ *  7b. acerta a reserva de créditos para os créditos reais do registro (`settle`, no mês dele);
  *  8. libera o lock e emite `done` (`awaiting_approval` só se a aprovação do turno está `pending` e
  *     não vencida NO BANCO; o checkpoint pode dizer "esperando" de uma aprovação já resolvida).
- * Qualquer erro antes do `done`: libera o lock, devolve a cota e não cobra nada (nem audita).
+ * Qualquer erro antes do `done`: libera o lock, devolve a cota, estorna a reserva de créditos e não
+ * cobra nada (nem audita).
  *
  * Turno sem resposta: o grafo absorve falhas de LLM (heurística no classificador, `agentFailure` nos
  * especialistas, resposta fixa no Navigator). Se o Navigator falhou (`errors.navigator`), o turno não
@@ -63,6 +67,13 @@ import {
 } from "../../core/errors/domain-errors.js";
 import { type LockHandle, LockService } from "../../core/redis/lock.service.js";
 import { BillingService } from "../billing/billing.service.js";
+import { RESERVE_CREDITS } from "../billing/credits.js";
+import {
+  type ActualCredits,
+  actualCredits,
+  CreditsService,
+  type Reservation,
+} from "../billing/credits.service.js";
 import { classifyWork } from "../billing/pricing.js";
 import { InboxService } from "../inbox/inbox.service.js";
 import { CLOCK, type Clock } from "../limits/clock.js";
@@ -214,6 +225,8 @@ export class ChatService implements OnModuleDestroy {
     @Inject(InboxService) private readonly inbox: Pick<InboxService, "get">,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(LiveKeyService) private readonly keys: Pick<LiveKeyService, "resolve">,
+    @Inject(CreditsService)
+    private readonly credits: Pick<CreditsService, "reserve" | "settle" | "release">,
     @Optional()
     @Inject(CHAT_LOGGER)
     private readonly logger: ChatLogger = new Logger(ChatService.name),
@@ -349,10 +362,18 @@ export class ChatService implements OnModuleDestroy {
       queue.fail(err); // nada reservado, nada a devolver
       return;
     }
+    let reservation: Reservation;
+    try {
+      reservation = await this.credits.reserve(tenant.tenantId, RESERVE_CREDITS.chat);
+    } catch (err) {
+      await this.refundQuota(tenant, traceId);
+      queue.fail(err); // teto atingido (ou falha da reserva): nenhum turno, nada cobrado
+      return;
+    }
 
     const held: { lock?: LockHandle; threadId?: string } = {};
     try {
-      const summary = await TenantContext.run(
+      const turn = await TenantContext.run(
         { tenantId: tenant.tenantId, keyId: tenant.keyId, scopes: tenant.scopes },
         async () => {
           const client = await this.clients.resolve(req.clientId, { create: true });
@@ -366,6 +387,8 @@ export class ChatService implements OnModuleDestroy {
           );
         },
       );
+      await this.credits.settle(reservation, turn.actual); // melhor esforço, nunca lança
+      const summary = turn.response;
       // Lock liberado ANTES do `done`: quem recebe o `done` já pode mandar o próximo turno.
       await this.release(held.lock, held.threadId);
       queue.summary = summary;
@@ -373,18 +396,23 @@ export class ChatService implements OnModuleDestroy {
       queue.end();
     } catch (err) {
       await this.release(held.lock, held.threadId);
-      try {
-        await this.quota.refund(tenant);
-      } catch (refundErr) {
-        this.logger.error({
-          msg: "Falha ao devolver a cota do turno com erro",
-          err: refundErr,
-          tenantId: tenant.tenantId,
-          traceId,
-        });
-      }
+      await this.refundQuota(tenant, traceId);
+      await this.credits.release(reservation); // melhor esforço, nunca lança
       this.logFailure(err, tenant.tenantId, held.threadId, traceId);
       queue.fail(err);
+    }
+  }
+
+  private async refundQuota(tenant: AuthTenant, traceId: string | undefined): Promise<void> {
+    try {
+      await this.quota.refund(tenant);
+    } catch (refundErr) {
+      this.logger.error({
+        msg: "Falha ao devolver a cota do turno com erro",
+        err: refundErr,
+        tenantId: tenant.tenantId,
+        traceId,
+      });
     }
   }
 
@@ -396,7 +424,7 @@ export class ChatService implements OnModuleDestroy {
     threadId: string,
     queue: TurnQueue,
     startedAt: number,
-  ): Promise<ChatResponse> {
+  ): Promise<{ response: ChatResponse; actual: ActualCredits }> {
     const acc: TurnAccumulator = {
       plan: undefined,
       results: {},
@@ -437,7 +465,7 @@ export class ChatService implements OnModuleDestroy {
     const durationMs = Date.now() - startedAt;
     const workType = classifyWork(plan.agents);
     const responseText = `${answer}\n${JSON.stringify(acc.results)}`;
-    const { usage, compliance } = await this.db.tx(async (tx) => {
+    const { usage, compliance, actual } = await this.db.tx(async (tx) => {
       const record = await this.billing.record({
         tx,
         clientId: clientUuid,
@@ -457,10 +485,11 @@ export class ChatService implements OnModuleDestroy {
       return {
         usage: { workType, priceBrl: record.priceBrl.toFixed(2) },
         compliance: { auditId: review.auditId, flags: review.flags },
+        actual: actualCredits(record),
       };
     });
 
-    return {
+    const response: ChatResponse = {
       threadId,
       status,
       plan,
@@ -470,6 +499,7 @@ export class ChatService implements OnModuleDestroy {
       usage,
       compliance,
     };
+    return { response, actual };
   }
 
   private doneEvent(s: ChatResponse): ChatEvent {

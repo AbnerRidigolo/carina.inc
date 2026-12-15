@@ -343,4 +343,23 @@ describe("loadEnv", () => {
       expect(env).toMatchObject({ SMTP_PORT: 465, SMTP_SECURE: true, SMTP_USER: "u" });
     });
   });
+
+  describe("BILLING_START_MONTH", () => {
+    it("é opcional", () => {
+      expect(loadEnv(min).BILLING_START_MONTH).toBeUndefined();
+      expect(loadEnv({ ...min, BILLING_START_MONTH: "" }).BILLING_START_MONTH).toBeUndefined();
+    });
+
+    it("aceita YYYY-MM", () => {
+      expect(loadEnv({ ...min, BILLING_START_MONTH: "2026-12" }).BILLING_START_MONTH).toBe(
+        "2026-12",
+      );
+    });
+
+    it("recusa mês inválido ou formato errado", () => {
+      for (const v of ["2026-13", "2026-00", "2026-1", "2026/12", "12-2026", "2026-12-01"]) {
+        expect(() => loadEnv({ ...min, BILLING_START_MONTH: v }), v).toThrow(/BILLING_START_MONTH/);
+      }
+    });
+  });
 });

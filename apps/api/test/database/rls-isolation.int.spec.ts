@@ -44,7 +44,7 @@ describe("TenantPrismaService: isolamento por RLS (conectado como carina_app)", 
 
   beforeAll(async () => {
     await migratorSql(
-      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Tenant A', 'pro'), ($2, 'Tenant B', 'pro')`,
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Tenant A', 'essencial'), ($2, 'Tenant B', 'essencial')`,
       [tenantA, tenantB],
     );
     await migratorSql(
@@ -305,7 +305,7 @@ describe("import_file: isolamento por RLS (conectado como carina_app)", () => {
 
   beforeAll(async () => {
     await migratorSql(
-      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Tenant A', 'pro'), ($2, 'Tenant B', 'pro')`,
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Tenant A', 'essencial'), ($2, 'Tenant B', 'essencial')`,
       [tenantA, tenantB],
     );
     await migratorSql(

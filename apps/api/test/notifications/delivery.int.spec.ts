@@ -68,7 +68,7 @@ describe("Notificações: enfileiramento pelo stream e envio no worker", () => {
   async function tenant(opts: { suspended?: boolean } = {}): Promise<string> {
     const id = randomUUID();
     await migratorSql(
-      `INSERT INTO tenant (id, name, plan, suspended_at) VALUES ($1, 'Notif envio', 'pro', $2)`,
+      `INSERT INTO tenant (id, name, plan, suspended_at) VALUES ($1, 'Notif envio', 'essencial', $2)`,
       [id, opts.suspended ? new Date() : null],
     );
     return id;

@@ -122,7 +122,7 @@ export async function createTestApp(opts: CreateTestAppOptions): Promise<TestApp
   const seedTenant = async (s: SeedTenantOptions = {}): Promise<SeededTenant> => {
     const [tenant] = await migratorSql<{ id: string }>(
       `INSERT INTO tenant (name, plan, rpm, monthly_quota) VALUES ($1, $2, $3, $4) RETURNING id`,
-      [s.name ?? "Tenant de teste", s.plan ?? "pro", s.rpm ?? 1000, s.monthlyQuota ?? 0],
+      [s.name ?? "Tenant de teste", s.plan ?? "essencial", s.rpm ?? 1000, s.monthlyQuota ?? 0],
     );
     if (!tenant) throw new Error("INSERT INTO tenant não devolveu id");
     const keys = {} as Record<SeedKeyName, string>;

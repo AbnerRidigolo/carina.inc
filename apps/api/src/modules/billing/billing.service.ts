@@ -16,6 +16,7 @@ import { ValidationError } from "../../core/errors/domain-errors.js";
 import { Prisma, type UsageRecord } from "../../generated/prisma/client.js";
 import { CLOCK, type Clock } from "../limits/clock.js";
 import { monthKey, monthRange } from "../limits/month.js";
+import { CREDITS } from "./credits.js";
 import { computeExecutionPrice, MAX_MONEY_BRL, PRICE_BRL } from "./pricing.js";
 
 const Decimal = Prisma.Decimal;
@@ -52,7 +53,10 @@ export class BillingService {
     @Inject(CLOCK) private readonly clock: Clock,
   ) {}
 
-  /** Grava a resolução com o preço aplicado (INSERT; com `tx`, na transação do chamador). */
+  /**
+   * Grava a resolução com o preço de tabela e o peso em créditos vigentes (INSERT; com `tx`, na
+   * transação do chamador). A fatura soma `credits` gravado, não recalcula pelo peso atual.
+   */
   async record(input: RecordInput): Promise<UsageRecordRow> {
     // Sem contexto de tenant rejeita (UnauthenticatedError) sem tocar no banco.
     const { tenantId } = TenantContext.current();
@@ -80,6 +84,7 @@ export class BillingService {
         feeBrl,
         valueBrl,
         durationMs: input.durationMs,
+        credits: CREDITS[input.workType],
       },
     });
   }

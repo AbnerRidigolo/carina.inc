@@ -30,6 +30,17 @@
  * marcação falhar, a linha segue `started` e o job a promove a `needs_review`. Nunca `failed`
  * (o efeito aconteceu) e nunca `succeeded` sem cobrança.
  *
+ * Créditos (spec 2026-12-01-mensalidade §4.4 e §7): só quem reivindicou a cerca reserva o pior caso
+ * da execução (`RESERVE_CREDITS.execution`, 20) no `CreditsService`; reentregas concorrentes recebem
+ * `skipped` sem tocar o contador (uma perdedora nunca decide o destino da aprovação). Teto de
+ * excedente atingido → a própria linha `started` vira `failed` (resultado
+ * `{ code: "overage_cap_reached" }`), o executor não roda, nada é cobrado e `approval.executed
+ * failed` é publicado: uma ordem aprovada não fica esperando o mês virar para executar depois, fora
+ * do contexto em que foi aprovada. Outra falha da reserva (ex.: Redis fora) também fecha como
+ * `failed` (o executor certamente não rodou), em vez de deixar `started` virar needs_review.
+ * Cobrado → a reserva é acertada para os créditos do registro (`settle`); qualquer outro desfecho
+ * (failed, needs_review, erro) → estornada (`release`).
+ *
  * Eventos (`approval.created`, `resume`, `approval.executed`) saem sempre DEPOIS do commit e em
  * melhor esforço: a falha é registrada (só ids) e não desfaz o que o banco já confirmou. O banco é a
  * fonte da verdade; a ReconciliationJob republica `resume` de decisões confirmadas e não retomadas.
@@ -50,12 +61,21 @@ import { TenantContext } from "../../core/context/tenant-context.js";
 import { TenantPrismaService } from "../../core/database/tenant-prisma.service.js";
 import {
   ApprovalConflictError,
+  DomainError,
   NotFoundError,
+  OverageCapReachedError,
   ValidationError,
 } from "../../core/errors/domain-errors.js";
 import { StreamsService } from "../../core/redis/streams.service.js";
 import { Prisma, type ApprovalRequest } from "../../generated/prisma/client.js";
 import { BillingService } from "../billing/billing.service.js";
+import { RESERVE_CREDITS } from "../billing/credits.js";
+import {
+  type ActualCredits,
+  actualCredits,
+  CreditsService,
+  type Reservation,
+} from "../billing/credits.service.js";
 import { CLOCK, type Clock } from "../limits/clock.js";
 import type { AuthTenant } from "../tenancy/api-key.guard.js";
 import { ClientsService } from "../tenancy/clients.service.js";
@@ -213,6 +233,8 @@ export class InboxService {
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(ENV) private readonly env: Pick<Env, "APPROVAL_TTL_HOURS">,
     @Inject(INBOX_LOGGER) private readonly logger: InboxLogger,
+    @Inject(CreditsService)
+    private readonly credits: Pick<CreditsService, "reserve" | "settle" | "release">,
   ) {}
 
   /**
@@ -498,7 +520,8 @@ export class InboxService {
     const { tenantId } = TenantContext.current();
     if (!APPROVAL_ID_RE.test(id)) return { status: "skipped" };
 
-    // 1. A cerca: COMMITA antes de o executor rodar.
+    // 1. A cerca: COMMITA antes de o executor rodar. Só quem a reivindica segue (e reserva créditos):
+    // uma reentrega concorrente nunca toca o contador nem decide o destino da aprovação.
     const startedAt = new Date(this.clock()).toISOString();
     const claimed = await this.db.tx(
       (tx) =>
@@ -513,6 +536,77 @@ export class InboxService {
     const clientId = claimed[0]?.client_id;
     if (clientId === undefined) return { status: "skipped" };
 
+    // 1b. Créditos do pior caso, já com a cerca: teto atingido (ou falha da reserva) fecha a
+    // própria linha `started` como `failed`, sem executar nem cobrar.
+    let reservation: Reservation;
+    try {
+      reservation = await this.credits.reserve(tenantId, RESERVE_CREDITS.execution);
+    } catch (err) {
+      return this.failUnreserved(tenantId, clientId, id, err);
+    }
+    let outcome: { result: ExecuteResult; charged?: ActualCredits };
+    try {
+      outcome = await this.executeClaimed(tenantId, clientId, id);
+    } catch (err) {
+      await this.credits.release(reservation); // melhor esforço, nunca lança
+      throw err;
+    }
+    if (outcome.charged) await this.credits.settle(reservation, outcome.charged);
+    else await this.credits.release(reservation);
+    return outcome.result;
+  }
+
+  /**
+   * A reserva de créditos falhou depois da cerca: o executor NÃO rodou, então `started` → `failed`
+   * (resultado com o código: `overage_cap_reached` no teto) e `approval.executed failed`. Nunca
+   * reexecuta (a cerca fica). Se a linha já saiu de `started` (job), o estado real é needs_review.
+   */
+  private async failUnreserved(
+    tenantId: string,
+    clientId: string,
+    id: string,
+    err: unknown,
+  ): Promise<ExecuteResult> {
+    const capped = err instanceof OverageCapReachedError;
+    const ids = { tenantId, clientId, approvalId: id };
+    if (capped) {
+      this.logger.warn({
+        msg: "Execução recusada: teto de excedente do mês atingido (sem cobrança)",
+        ...ids,
+      });
+    } else {
+      this.logger.error({
+        msg: "Falha ao reservar créditos da execução (sem executar)",
+        err,
+        ...ids,
+      });
+    }
+    const code = err instanceof DomainError ? err.code : "credits_reservation_failed";
+    const confirmed = await this.db.tx(async (tx) => {
+      const upd = await tx.executedAction.updateMany({
+        where: { approvalRequestId: id, status: "started" },
+        data: {
+          status: "failed",
+          result: { error: errMessage(err), code },
+          finishedAt: new Date(this.clock()),
+        },
+      });
+      return upd.count === 1;
+    });
+    if (!confirmed) return { status: "needs_review" };
+    await this.publishExecuted(tenantId, clientId, id, "failed");
+    return { status: "failed" };
+  }
+
+  /**
+   * Executor e cobrança com a cerca já reivindicada (ver o cabeçalho); `charged` só quando o
+   * registro foi gravado.
+   */
+  private async executeClaimed(
+    tenantId: string,
+    clientId: string,
+    id: string,
+  ): Promise<{ result: ExecuteResult; charged?: ActualCredits }> {
     // Daqui em diante a linha está `started`: qualquer queda termina em needs_review (job).
     const approval = await this.db.client.approvalRequest.findUnique({ where: { id } });
     if (!approval) throw new Error("aprovação sumiu depois de reservada a execução");
@@ -549,19 +643,20 @@ export class InboxService {
       });
       if (confirmed) {
         await this.publishExecuted(tenantId, clientId, id, "failed");
-        return { status: "failed" };
+        return { result: { status: "failed" } };
       }
       // A linha já saiu de `started` (o job a marcou needs_review): o estado real é needs_review.
       await this.recordLateEvidence(tenantId, clientId, id, approval.action, {
         error: errMessage(failure),
         note: "falhou após needs_review",
       });
-      return { status: "needs_review" };
+      return { result: { status: "needs_review" } };
     }
 
     // 3. Sucesso: status + cobrança + auditoria na MESMA transação.
+    let charged: ActualCredits;
     try {
-      await this.db.tx(async (tx) => {
+      charged = await this.db.tx(async (tx) => {
         const upd = await tx.executedAction.updateMany({
           where: { approvalRequestId: id, status: "started" },
           data: {
@@ -571,7 +666,7 @@ export class InboxService {
           },
         });
         if (upd.count !== 1) throw new ExecutionStateLostError();
-        await this.billing.record({
+        const record = await this.billing.record({
           tx,
           clientId,
           workType: "execution",
@@ -588,6 +683,7 @@ export class InboxService {
           responseText: `Ação ${approval.action} executada (aprovação ${id})`,
           durationMs,
         });
+        return actualCredits(record);
       });
     } catch (err) {
       if (err instanceof ExecutionStateLostError) {
@@ -597,7 +693,7 @@ export class InboxService {
           executorResult: result ?? null,
           note: "concluiu após needs_review",
         });
-        return { status: "needs_review", result };
+        return { result: { status: "needs_review", result } };
       }
       // O efeito externo JÁ aconteceu e a transação desfez tudo: needs_review, com o resultado.
       await this.markNeedsReview(tenantId, clientId, id, approval.action, result, err);
@@ -605,7 +701,7 @@ export class InboxService {
     }
 
     await this.publishExecuted(tenantId, clientId, id, "succeeded");
-    return { status: "succeeded", result };
+    return { result: { status: "succeeded", result }, charged };
   }
 
   /**

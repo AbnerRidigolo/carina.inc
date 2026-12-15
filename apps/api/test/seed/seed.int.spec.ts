@@ -99,7 +99,7 @@ describe("seed de demo", () => {
       // Um tenant "demo" que NÃO é o do seed (nome não é único), suspenso e com outro plano.
       const [homonym] = await migratorSql<{ id: string }>(
         `INSERT INTO tenant (name, plan, rpm, monthly_quota, suspended_at)
-         VALUES ('demo', 'outro', 7, 3, now()) RETURNING id`,
+         VALUES ('demo', 'essencial', 7, 3, now()) RETURNING id`,
       );
       homonymId = must(homonym).id;
       await seed({ env: seedEnv(), logger: logs });
@@ -121,8 +121,34 @@ describe("seed de demo", () => {
          FROM tenant WHERE id = $1`,
         [homonymId],
       );
-      expect(homonym).toEqual({ plan: "outro", rpm: 7, suspended: true, keys: 0 });
+      expect(homonym).toEqual({ plan: "essencial", rpm: 7, suspended: true, keys: 0 });
     });
+
+    it("tenant de demo é profissional com o teto padrão do plano; reaplicar o plano não desfaz um teto mudado", async () => {
+      const read = async () =>
+        must(
+          (
+            await migratorSql<{ plan: string; cap: string | null }>(
+              `SELECT plan, overage_cap_brl::text AS cap FROM tenant WHERE id = $1`,
+              [tenantId],
+            )
+          )[0],
+        );
+      expect(await read()).toEqual({ plan: "profissional", cap: "2990.00" });
+      await migratorSql(`UPDATE tenant SET overage_cap_brl = 100 WHERE id = $1`, [tenantId]);
+      await redis.flushdb();
+      await seed({ env: seedEnv(), logger: captureLogger() });
+      expect(await read()).toEqual({ plan: "profissional", cap: "100.00" });
+      // Vindo de outro plano (ex.: banco migrado pela 0014, onde `demo` virou essencial), o seed
+      // aplica o plano e o teto padrão dele.
+      await migratorSql(
+        `UPDATE tenant SET plan = 'essencial', overage_cap_brl = 990 WHERE id = $1`,
+        [tenantId],
+      );
+      await redis.flushdb();
+      await seed({ env: seedEnv(), logger: captureLogger() });
+      expect(await read()).toEqual({ plan: "profissional", cap: "2990.00" });
+    }, 120_000);
 
     it("reaplica plano e limites do PRÓPRIO tenant de demo, mas não mexe numa suspensão", async () => {
       await migratorSql(`UPDATE tenant SET suspended_at = now(), rpm = 1 WHERE id = $1`, [

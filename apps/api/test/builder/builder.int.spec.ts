@@ -62,9 +62,9 @@ describe("Estratégias: tabela strategy e StrategyRepository (carina_app, sob RL
   beforeAll(async () => {
     await migratorSql(
       `INSERT INTO tenant (id, name, plan) VALUES
-         ($1, 'Builder A', 'pro'), ($2, 'Builder B', 'pro'),
-         ($3, 'Builder cheio', 'pro'), ($4, 'Builder corrida', 'pro'),
-         ($5, 'Builder trava', 'pro')`,
+         ($1, 'Builder A', 'essencial'), ($2, 'Builder B', 'essencial'),
+         ($3, 'Builder cheio', 'essencial'), ($4, 'Builder corrida', 'essencial'),
+         ($5, 'Builder trava', 'essencial')`,
       [tenantA, tenantB, tenantCheio, tenantCorrida, tenantTrava],
     );
     prisma = new PrismaService({ DATABASE_URL: appUrl() });

@@ -25,7 +25,7 @@ describe("WatchtowerService (carina_app, sob RLS)", () => {
     vi.spyOn(Logger.prototype, "log").mockImplementation(() => undefined);
     vi.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
     await migratorSql(
-      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'A', 'pro'), ($2, 'B', 'pro')`,
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'A', 'essencial'), ($2, 'B', 'essencial')`,
       [tenantA, tenantB],
     );
     await migratorSql(
@@ -151,7 +151,9 @@ describe("WatchtowerService (carina_app, sob RLS)", () => {
 
   it("trail: limit acima de 500 é limitado a 500; limit inválido → ValidationError", async () => {
     const tenantC = randomUUID();
-    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'C', 'pro')`, [tenantC]);
+    await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'C', 'essencial')`, [
+      tenantC,
+    ]);
     await migratorSql(
       `INSERT INTO audit_event (tenant_id, channel, query)
        SELECT $1, 'rest', 'q' || g FROM generate_series(1, 505) g`,

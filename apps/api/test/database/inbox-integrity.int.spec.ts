@@ -16,7 +16,7 @@ async function seedTenant(
   name: string,
 ): Promise<{ tenantId: string; clientId: string; keyId: string }> {
   const [t] = await migratorSql<{ id: string }>(
-    `INSERT INTO tenant (name, plan) VALUES ($1, 'pro') RETURNING id`,
+    `INSERT INTO tenant (name, plan) VALUES ($1, 'essencial') RETURNING id`,
     [name],
   );
   const tenantId = must(t).id;

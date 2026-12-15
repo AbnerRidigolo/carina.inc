@@ -116,9 +116,9 @@ describe("AOPs: tabelas aop/aop_run e AopsRepository (carina_app, sob RLS)", () 
   beforeAll(async () => {
     await migratorSql(
       `INSERT INTO tenant (id, name, plan, suspended_at) VALUES
-         ($1, 'AOP A', 'pro', NULL), ($2, 'AOP B', 'pro', NULL), ($3, 'AOP cheio', 'pro', NULL),
-         ($4, 'AOP corrida', 'pro', NULL), ($5, 'AOP suspenso', 'pro', now()),
-         ($6, 'AOP desligado', 'pro', NULL)`,
+         ($1, 'AOP A', 'essencial', NULL), ($2, 'AOP B', 'essencial', NULL), ($3, 'AOP cheio', 'essencial', NULL),
+         ($4, 'AOP corrida', 'essencial', NULL), ($5, 'AOP suspenso', 'essencial', now()),
+         ($6, 'AOP desligado', 'essencial', NULL)`,
       [tenantA, tenantB, tenantCheio, tenantCorrida, tenantSuspenso, tenantDesligado],
     );
     const client = (tenantId: string, id: string, ext: string) =>

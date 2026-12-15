@@ -22,7 +22,7 @@ describe("ClientsService (carina_app, sob RLS)", () => {
 
   beforeAll(async () => {
     await migratorSql(
-      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'A', 'pro'), ($2, 'B', 'pro')`,
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'A', 'essencial'), ($2, 'B', 'essencial')`,
       [tenantA, tenantB],
     );
     await migratorSql(

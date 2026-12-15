@@ -1,7 +1,11 @@
 import type { Aop } from "@carina/shared";
 import { describe, expect, it, vi } from "vitest";
 import { TenantContext } from "../../core/context/tenant-context.js";
-import { AllProvidersFailedError, QuotaExceededError } from "../../core/errors/domain-errors.js";
+import {
+  AllProvidersFailedError,
+  OverageCapReachedError,
+  QuotaExceededError,
+} from "../../core/errors/domain-errors.js";
 import { Prisma } from "../../generated/prisma/client.js";
 import { buildMessages, MAX_OUTPUT_CHARS, QUESTION_MESSAGE_ID } from "../agents/agent.js";
 import type { SearchResult } from "../knowledge/knowledge.service.js";
@@ -50,6 +54,8 @@ interface SetupOpts {
   agents?: Record<string, AgentImpl>;
   clients?: Record<string, string>;
   billingFails?: boolean;
+  /** quantas reservas de créditos cabem antes do teto de excedente */
+  creditRoom?: number;
 }
 
 function setup(opts: SetupOpts = {}) {
@@ -145,6 +151,8 @@ function setup(opts: SetupOpts = {}) {
       if (opts.billingFails) return Promise.reject(new Error("banco fora"));
       return Promise.resolve({
         priceBrl: new Prisma.Decimal(input.workType === "multi_agent_analysis" ? "15" : "7.5"),
+        credits: input.workType === "multi_agent_analysis" ? 6 : 3,
+        createdAt: new Date("2026-11-27T12:05:01.000Z"),
       });
     }),
   };
@@ -163,6 +171,20 @@ function setup(opts: SetupOpts = {}) {
   };
   let now = Date.parse("2026-11-27T12:05:00.000Z");
   const clock = () => (now += 250);
+  let reservations = 0;
+  const credits = {
+    reserve: vi.fn((tenantId: string, n: number) => {
+      expect(tenantId).toBe(TENANT);
+      ctx("credits");
+      if (opts.creditRoom !== undefined && reservations >= opts.creditRoom) {
+        return Promise.reject(new OverageCapReachedError("Teto de excedente do mês atingido", 60));
+      }
+      reservations++;
+      return Promise.resolve({ tenantId, month: "2026-11", credits: n });
+    }),
+    settle: vi.fn(() => Promise.resolve()),
+    release: vi.fn(() => Promise.resolve()),
+  };
   const runner = new AopRunner(
     db as never,
     repo as never,
@@ -174,6 +196,7 @@ function setup(opts: SetupOpts = {}) {
     clock,
     logger,
     streams,
+    credits,
   );
   const run = (aop: Aop = aopOf(), trigger: "schedule" | "manual" = "schedule", fireAt = FIRE) =>
     TenantContext.run({ tenantId: TENANT }, () => runner.run(aop, { fireAt, trigger }));
@@ -192,6 +215,7 @@ function setup(opts: SetupOpts = {}) {
     watchtower,
     logger,
     streams,
+    credits,
   };
 }
 
@@ -353,6 +377,47 @@ describe("AopRunner.run", () => {
     expect(s.runs).toHaveLength(2);
     expect(s.billing.record).toHaveBeenCalledTimes(1);
     expect(s.quota.refund).not.toHaveBeenCalled();
+  });
+
+  it("reserva o pior caso (6 créditos) e acerta para os créditos reais do registro", async () => {
+    const s = setup({ agents: { insight: () => ({ summary: "ok" }) } });
+    await s.run(aopOf({ agents: ["insight"], clientIds: ["c1"] }));
+    const reservation = { tenantId: TENANT, month: "2026-11", credits: 6 };
+    expect(s.credits.reserve).toHaveBeenCalledWith(TENANT, 6);
+    expect(s.credits.settle).toHaveBeenCalledWith(reservation, { credits: 3, month: "2026-11" });
+    expect(s.credits.release).not.toHaveBeenCalled();
+  });
+
+  it("teto de excedente no meio → skipped/quota_exceeded deste e dos seguintes, cota devolvida, sem cobrança", async () => {
+    const s = setup({ creditRoom: 1 });
+    const summary = await s.run(aopOf({ clientIds: ["c1", "c2", "c3"] }));
+
+    expect(summary).toMatchObject({ ok: 1, failed: 0, skipped: 2, errors: 0 });
+    expect(s.rows.map((r) => [r.clientId, r.status, r.failureCode])).toEqual([
+      [CLIENTS["c1"], "ok", null],
+      [CLIENTS["c2"], "skipped", "quota_exceeded"],
+      [CLIENTS["c3"], "skipped", "quota_exceeded"],
+    ]);
+    // c2 reservou a cota e tentou os créditos: a cota volta; c3 nem tenta reservar.
+    expect(s.quota.reserve).toHaveBeenCalledTimes(2);
+    expect(s.credits.reserve).toHaveBeenCalledTimes(2);
+    expect(s.quota.refund).toHaveBeenCalledTimes(1);
+    expect(s.billing.record).toHaveBeenCalledTimes(1);
+    expect(s.credits.settle).toHaveBeenCalledTimes(1);
+  });
+
+  it("todos os agentes falham ou a cobrança falha → créditos estornados, nunca acertados", async () => {
+    const failing = setup({
+      agents: { insight: () => Promise.reject(new AllProvidersFailedError()) },
+    });
+    await failing.run(aopOf({ agents: ["insight"], clientIds: ["c1"] }));
+    expect(failing.credits.release).toHaveBeenCalledTimes(1);
+    expect(failing.credits.settle).not.toHaveBeenCalled();
+
+    const billingDown = setup({ billingFails: true });
+    await billingDown.run(aopOf({ clientIds: ["c1"] }));
+    expect(billingDown.credits.release).toHaveBeenCalledTimes(1);
+    expect(billingDown.credits.settle).not.toHaveBeenCalled();
   });
 
   it("cliente removido → skipped/client_not_found, sem cota nem cobrança; os outros rodam (RF 5)", async () => {

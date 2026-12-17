@@ -4,7 +4,7 @@ import { messageForCode } from "../../api/errors";
 import { type ChatConnection, type ChatStatus, connectChat } from "../../api/ws";
 import type { SignalBus } from "../../state/event-bus";
 import ui from "../../styles/ui.module.css";
-import { formatBrl } from "../../util/format";
+import { formatCredits } from "../../util/format";
 import { AgentCard } from "./AgentCard";
 import styles from "./ChatView.module.css";
 import { isActive, turnsReducer } from "./turns";
@@ -161,7 +161,7 @@ export function ChatView({ clientId, bus }: Props) {
             {turn.done ? (
               <div className={styles.footer}>
                 <span>
-                  Custo: <strong>{formatBrl(turn.done.priceBrl)}</strong> (
+                  Custo: <strong>{formatCredits(turn.done.credits)}</strong> (
                   {WORK_LABELS[turn.done.workType] ?? turn.done.workType})
                 </span>
                 {turn.done.status === "awaiting_approval" ? (

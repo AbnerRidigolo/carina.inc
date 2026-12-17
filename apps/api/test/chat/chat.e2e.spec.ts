@@ -118,7 +118,7 @@ describe("Chat REST", () => {
     expect(res.status).toBe(200);
     const body = ChatResponseSchema.parse(res.body);
     expect(body.status).toBe("completed");
-    expect(body.usage).toEqual({ workType: "query", priceBrl: "1.50" });
+    expect(body.usage).toEqual({ workType: "query", priceBrl: "1.50", credits: 1 });
     expect(body.answer.length).toBeGreaterThan(0);
     expect(body.approval).toBeUndefined();
     const cli = await clientUuid(A.tenantId, "cli-1");
@@ -144,7 +144,7 @@ describe("Chat REST", () => {
     });
     expect(res.status).toBe(200);
     const body = ChatResponseSchema.parse(res.body);
-    expect(body.usage).toEqual({ workType: "multi_agent_analysis", priceBrl: "15.00" });
+    expect(body.usage).toEqual({ workType: "multi_agent_analysis", priceBrl: "15.00", credits: 6 });
     expect(body.plan.agents).toEqual(expect.arrayContaining(["predictor", "risk"]));
     expect(Object.keys(body.results).sort()).toEqual([...body.plan.agents].sort());
   });
@@ -159,7 +159,7 @@ describe("Chat REST", () => {
     expect(body.plan.agents).toEqual(["tax"]);
     expect(TaxAdviceSchema.safeParse(body.results["tax"]).success).toBe(true);
     // Como no Python: turno com tax é `optimization`, não `analysis` (pricing.ts, OPTIMIZATION_AGENTS).
-    expect(body.usage).toEqual({ workType: "optimization", priceBrl: "30.00" });
+    expect(body.usage).toEqual({ workType: "optimization", priceBrl: "30.00", credits: 6 });
     expect(body.answer.length).toBeGreaterThan(0);
   });
 

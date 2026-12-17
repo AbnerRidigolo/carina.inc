@@ -82,8 +82,8 @@ describe("migrações: papéis, grants e RLS (conectado como carina_app)", () =>
     },
     {
       table: "usage_record",
-      insert: `INSERT INTO usage_record (tenant_id, work_type, price_brl, duration_ms)
-               VALUES ($1, 'query', 1.50, 1)`,
+      insert: `INSERT INTO usage_record (tenant_id, work_type, price_brl, duration_ms, credits)
+               VALUES ($1, 'query', 1.50, 1, 1)`,
       update: "UPDATE usage_record SET price_brl = 0",
     },
   ] as const;
@@ -287,6 +287,7 @@ describe("migrações: papéis, grants e RLS (conectado como carina_app)", () =>
       "notification_purge_old",
       "resolve_api_key",
       "resolve_api_key_by_id",
+      "set_overage_cap",
     ]);
     for (const f of fns) {
       expect({ ...f, name: f.name }).toEqual({

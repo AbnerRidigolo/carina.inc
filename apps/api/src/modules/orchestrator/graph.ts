@@ -507,7 +507,14 @@ export function buildGraph(deps: GraphDeps, checkpointer: BaseCheckpointSaver) {
           // Aprovada mas a cerca já existia: outro worker executou (ou está executando).
           // Reporta o estado real de executed_action, não um `skipped` ambíguo.
           const real = await inbox.executionOf(approvalId);
-          if (real) outcome = real;
+          if (!real) {
+            // Cerca sumiu entre o INSERT e a leitura: o vencedor teve falha transitória na reserva
+            // de créditos e desfez a cerca (nada executou). Gravar `skipped` levaria o thread ao
+            // END sem execução; erro repetível mantém o interrupt e a próxima retomada executa.
+            logger.warn({ msg: "Execução sendo retomada por outra chamada", approvalId, threadId });
+            throw new ApprovalConflictError("A execução desta aprovação está sendo retomada");
+          }
+          outcome = real;
         }
       } catch (err) {
         // Falha antes/durante a execução: o thread continua pendente neste nó e a próxima

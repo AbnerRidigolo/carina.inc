@@ -13,7 +13,8 @@ export interface TurnDone {
   status: "completed" | "awaiting_approval";
   answer: string;
   workType: WorkType;
-  priceBrl: string;
+  /** Créditos da resposta (spec 2026-12-01-mensalidade §4.6). */
+  credits: number;
   auditId: string;
   flags: ComplianceFlag[];
 }
@@ -81,7 +82,7 @@ function applyEvent(turn: Turn, event: ChatEvent): Turn {
           status: event.status,
           answer: event.answer,
           workType: event.usage.workType,
-          priceBrl: event.usage.priceBrl,
+          credits: event.usage.credits,
           auditId: event.compliance.auditId,
           flags: event.compliance.flags,
         },

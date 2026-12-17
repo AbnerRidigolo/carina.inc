@@ -148,7 +148,8 @@ export class OrchestratorService {
    * - Aprovação ainda `pending` no banco: ApprovalConflictError, SEM tocar no grafo (o interrupt
    *   continua de pé e a retomada depois da decisão funciona).
    * - Thread já resolvido: devolve a execução gravada, com o status atualizado de
-   *   `executed_action` quando houver (nunca chama o executor de novo).
+   *   `executed_action` quando houver (nunca chama o executor de novo). `skipped` gravado sem
+   *   `executed_action` e a aprovação `approved`: needs_review depois da carência (`closeSkipped`).
    * - Thread sem aprovação: NotFoundError. O worker de retomada (Task 19) deve tratar NotFound
    *   como TERMINAL (ack, sem retentar): o thread não espera nada.
    */
@@ -166,6 +167,7 @@ export class OrchestratorService {
       if (!stored || stored.status !== "rejected") {
         const real = await this.inbox.executionOf(approvalId);
         if (real) return { execution: { approvalId, ...real } };
+        if (stored?.status === "skipped") return this.closeSkipped(threadId, approvalId, stored);
       }
       return { execution: stored ?? { approvalId, status: "skipped" } };
     }
@@ -186,6 +188,39 @@ export class OrchestratorService {
       return { execution: { approvalId, status: "skipped" } };
     }
     return { execution };
+  }
+
+  /**
+   * Thread já no END com `skipped` gravado e sem `executed_action` (estado da corrida antiga em que
+   * o perdedor gravou `skipped` enquanto o vencedor desfazia a cerca por falha transitória na
+   * reserva de créditos): o thread nunca mais vai executar. Se a aprovação está `approved`, fecha
+   * como needs_review depois da carência (`closeOrphan`); dentro da carência, ApprovalConflictError
+   * (a reconciliação republica e tenta de novo). Nunca devolve `skipped` para sempre.
+   */
+  private async closeSkipped(
+    threadId: string,
+    approvalId: string,
+    stored: Execution,
+  ): Promise<{ execution: Execution }> {
+    const view = await this.inbox.lookup(approvalId);
+    if (view?.status !== "approved") return { execution: stored };
+    const closed = await this.inbox.closeOrphan(approvalId, "skipped_without_execution", {
+      threadId,
+    });
+    const real = await this.inbox.executionOf(approvalId);
+    if (real) {
+      if (closed) {
+        this.logger.warn({
+          msg: "Thread fechado como skipped sem execução: aprovação marcada needs_review",
+          approvalId,
+          threadId,
+        });
+      }
+      return { execution: { approvalId, ...real } };
+    }
+    throw new ApprovalConflictError(
+      "A aprovação foi aprovada e a execução está sendo retomada; tente de novo em instantes",
+    );
   }
 
   /**

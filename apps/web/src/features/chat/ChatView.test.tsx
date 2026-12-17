@@ -62,8 +62,17 @@ describe("ChatView", () => {
       doneEvent(),
     );
     expect(within(card).getByText("Sua carteira está bem diversificada.")).toBeInTheDocument();
-    expect(screen.getByText(/R\$\s7,50/)).toBeInTheDocument();
+    // Spec 2026-12-01-mensalidade §4.6: o custo da resposta em créditos, não em R$.
+    expect(screen.getByText("3 créditos")).toBeInTheDocument();
+    expect(screen.queryByText(/R\$/)).not.toBeInTheDocument();
     expect(screen.getByLabelText("Mensagem")).toBeEnabled();
+  });
+
+  it("custo de 1 crédito no singular", async () => {
+    const { socket } = await mount();
+    await ask(socket, "oi");
+    emit(socket, doneEvent({ usage: { workType: "query", priceBrl: "1.50", credits: 1 } }));
+    expect(screen.getByText("1 crédito")).toBeInTheDocument();
   });
 
   it("predictor vira tabela de cenários e risk mostra o VaR em R$", async () => {

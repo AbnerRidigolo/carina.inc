@@ -18,6 +18,14 @@ export function formatBrl(money: string): string {
   return brl.format(money as `${number}`);
 }
 
+const integer = new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 0 });
+
+/** Créditos da mensalidade: "1 crédito", "3 créditos", "1.200 créditos". */
+export function formatCredits(credits: number): string {
+  if (!Number.isInteger(credits) || credits < 0) return "—";
+  return `${integer.format(credits)} ${credits === 1 ? "crédito" : "créditos"}`;
+}
+
 /** Soma exata em centavos (BigInt): nada de ponto flutuante em aritmética de dinheiro. */
 export function sumMoney(values: readonly string[]): string {
   let cents = 0n;

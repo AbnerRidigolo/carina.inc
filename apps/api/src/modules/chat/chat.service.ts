@@ -483,7 +483,7 @@ export class ChatService implements OnModuleDestroy {
         durationMs,
       });
       return {
-        usage: { workType, priceBrl: record.priceBrl.toFixed(2) },
+        usage: { workType, priceBrl: record.priceBrl.toFixed(2), credits: record.credits },
         compliance: { auditId: review.auditId, flags: review.flags },
         actual: actualCredits(record),
       };

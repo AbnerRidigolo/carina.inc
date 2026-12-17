@@ -148,7 +148,7 @@ const HOUR_MS = 3_600_000;
  */
 export const ORPHAN_GRACE_MS = 2 * 60_000;
 
-export type OrphanReason = "thread_not_waiting";
+export type OrphanReason = "thread_not_waiting" | "skipped_without_execution";
 const APPROVAL_ID_RE = /^[0-9a-f]{64}$/;
 const MAX_PAYLOAD_BYTES = 64 * 1024;
 const MAX_ERROR_CHARS = 500;

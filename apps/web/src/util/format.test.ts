@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { formatBrl, formatDateTime, formatPrice, formatVariationPct, sumMoney } from "./format";
+import {
+  formatBrl,
+  formatCredits,
+  formatDateTime,
+  formatPrice,
+  formatVariationPct,
+  sumMoney,
+} from "./format";
 
 describe("formatBrl", () => {
   it("formata em pt-BR com R$", () => {
@@ -52,5 +59,18 @@ describe("formatVariationPct", () => {
   });
   it("valor inválido vira travessão", () => {
     expect(formatVariationPct("x")).toBe("—");
+  });
+});
+
+describe("formatCredits", () => {
+  it("singular só para 1; milhar em pt-BR", () => {
+    expect(formatCredits(0)).toBe("0 créditos");
+    expect(formatCredits(1)).toBe("1 crédito");
+    expect(formatCredits(6)).toBe("6 créditos");
+    expect(formatCredits(1200)).toBe("1.200 créditos");
+  });
+  it("valor que não é inteiro não negativo vira travessão", () => {
+    expect(formatCredits(1.5)).toBe("—");
+    expect(formatCredits(-1)).toBe("—");
   });
 });

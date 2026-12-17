@@ -91,7 +91,7 @@ describe("UsagePanel", () => {
         threadId: "t",
         status: "completed",
         answer: "",
-        usage: { workType: "query", priceBrl: "7.50" },
+        usage: { workType: "query", priceBrl: "7.50", credits: 1 },
         compliance: { auditId: "a", flags: [] },
       }),
     );

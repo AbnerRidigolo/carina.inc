@@ -57,7 +57,7 @@ describe("ChatEventSchema", () => {
     threadId: "t",
     status: "completed",
     answer: "a",
-    usage: { workType: "query", priceBrl: "1.50" },
+    usage: { workType: "query", priceBrl: "1.50", credits: 1 },
     compliance: { auditId: "a1", flags: [] },
   };
 
@@ -86,7 +86,14 @@ describe("ChatEventSchema", () => {
   });
 
   it("rejeita tipo desconhecido e campos inválidos", () => {
-    const badUsage = { ...done, usage: { workType: "query", priceBrl: 1.5 } };
+    const badUsage = { ...done, usage: { workType: "query", priceBrl: 1.5, credits: 1 } };
+    const noCredits = { ...done, usage: { workType: "query", priceBrl: "1.50" } };
+    const badCredits = { ...done, usage: { workType: "query", priceBrl: "1.50", credits: 1.5 } };
+    expect(ChatEventSchema.safeParse(noCredits).success).toBe(false);
+    expect(ChatEventSchema.safeParse(badCredits).success).toBe(false);
+    expect(
+      ChatEventSchema.safeParse({ ...done, usage: { ...done.usage, credits: -1 } }).success,
+    ).toBe(false);
     expect(ChatEventSchema.safeParse({ type: "nope" }).success).toBe(false);
     expect(ChatEventSchema.safeParse({ ...done, status: "x" }).success).toBe(false);
     expect(ChatEventSchema.safeParse(badUsage).success).toBe(false);
@@ -128,10 +135,12 @@ describe("contratos do chat REST e do ticket", () => {
       plan: { complexity: "simples", agents: [], wantsExecution: false, rationale: "r" },
       results: {},
       answer: "a",
-      usage: { workType: "query", priceBrl: "1.50" },
+      usage: { workType: "query", priceBrl: "1.50", credits: 1 },
       compliance: { auditId: "a1", flags: [] },
     };
     expect(ChatResponseSchema.safeParse(r).success).toBe(true);
     expect(ChatResponseSchema.safeParse({ ...r, status: "pending" }).success).toBe(false);
+    const semCreditos = { workType: "query", priceBrl: "1.50" };
+    expect(ChatResponseSchema.safeParse({ ...r, usage: semCreditos }).success).toBe(false);
   });
 });

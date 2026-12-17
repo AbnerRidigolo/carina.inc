@@ -22,6 +22,11 @@
  * chave sumiu) só desloca o bloqueio, nunca a fatura.
  *
  * Reserva de 0 crédito (`data_*`) não toca Redis nem banco: dados nunca são bloqueados pelo teto.
+ *
+ * Mês antes do início da cobrança (`InvoiceRepository.billingStartMonth`, a mesma fonte da fatura,
+ * em cache por `START_MONTH_TTL_MS`): sem teto (limite -1). O mês não é faturado e a semente pelo
+ * banco traria o histórico de antes do deploy (backfill da 0014). A reserva ainda soma e
+ * `settle`/`release` não mudam.
  */
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import type { Redis } from "ioredis";
@@ -36,6 +41,8 @@ import { InvoiceRepository } from "./invoice.repository.js";
 import { effectiveCapBrl, planTerms } from "./plans.js";
 
 const KEY_TTL_SECONDS = 40 * 24 * 60 * 60;
+/** Por quanto tempo o mês de início da cobrança fica em cache no processo. */
+export const START_MONTH_TTL_MS = 60_000;
 
 /** Créditos reservados para uma resolução, no mês (`YYYY-MM`, São Paulo) em que foi reservada. */
 export interface Reservation {
@@ -102,8 +109,11 @@ export class CreditsService {
     @Inject(REDIS) private readonly redis: Pick<Redis, "eval">,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(TenantPrismaService) private readonly db: Pick<TenantPrismaService, "tx">,
-    @Inject(InvoiceRepository) private readonly invoices: Pick<InvoiceRepository, "monthCredits">,
+    @Inject(InvoiceRepository)
+    private readonly invoices: Pick<InvoiceRepository, "monthCredits" | "billingStartMonth">,
   ) {}
+
+  private startMonth: { value: string; until: number } | undefined;
 
   /**
    * Reserva `credits` no mês corrente do tenant; `OverageCapReachedError` se passaria do limite
@@ -116,7 +126,9 @@ export class CreditsService {
     const reservation: Reservation = { tenantId, month, credits };
     if (credits <= 0) return reservation;
 
-    const limit = await this.limitOf(tenantId);
+    // Mês antes do início da cobrança não é faturado (GET /billing/invoice dá 404): sem teto, e a
+    // semente do contador pode trazer histórico de antes do deploy. A reserva ainda soma.
+    const limit = month < (await this.billingStartMonth(now)) ? -1 : await this.limitOf(tenantId);
     const key = creditsKey(tenantId, month);
     let reply = await this.evalReserve(key, credits, limit, "");
     if (reply === SEED_MISSING) {
@@ -146,6 +158,20 @@ export class CreditsService {
   /** Estorno integral da reserva (o trabalho falhou sem registro). Melhor esforço. */
   async release(r: Reservation): Promise<void> {
     await this.adjust(r, r.month, -r.credits);
+  }
+
+  /**
+   * `InvoiceRepository.billingStartMonth` (a mesma fonte da fatura), em cache por
+   * `START_MONTH_TTL_MS` no processo: o valor só muda por deploy (env) ou migração.
+   */
+  private async billingStartMonth(now: number): Promise<string> {
+    const cached = this.startMonth;
+    if (cached && now >= cached.until - START_MONTH_TTL_MS && now < cached.until) {
+      return cached.value;
+    }
+    const value = await this.invoices.billingStartMonth();
+    this.startMonth = { value, until: now + START_MONTH_TTL_MS };
+    return value;
   }
 
   /** Limite de créditos do mês pelo plano e teto ATUAIS do tenant; -1 = sem teto. */

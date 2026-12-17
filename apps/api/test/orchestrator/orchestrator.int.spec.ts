@@ -14,6 +14,7 @@ import { TenantContext } from "../../src/core/context/tenant-context.js";
 import { ApprovalConflictError, NotFoundError } from "../../src/core/errors/domain-errors.js";
 import { REDIS } from "../../src/core/redis/redis.module.js";
 import { agentFailure } from "../../src/modules/agents/agent.js";
+import { CreditsService } from "../../src/modules/billing/credits.service.js";
 import { ExecutorRegistry } from "../../src/modules/inbox/executors.js";
 import { InboxService } from "../../src/modules/inbox/inbox.service.js";
 import { type MockResponder, MockResponderRegistry } from "../../src/modules/llm/mock-models.js";
@@ -210,6 +211,86 @@ describe("Orquestrador (int)", () => {
     // O perdedor lê executed_action: succeeded (ou started, se o vencedor ainda estava rodando).
     for (const st of statuses) expect(["succeeded", "started"]).toContain(st);
     expect(await executions(A, approvalId)).toEqual([{ status: "succeeded" }]);
+  });
+
+  it("retomadas concorrentes e a reserva do vencedor falha (transitória): ninguém fecha o thread como skipped; a próxima retomada executa uma vez", async () => {
+    const threadId = thread(A);
+    const events = await turn(t1, A, threadId, "compre 11 ações de VALE3");
+    const last = events.at(-1);
+    const approvalId = last?.type === "approval_required" ? last.approval.id : "";
+    await decide(t1, A, approvalId, true);
+
+    const inbox = t1.app.get(InboxService);
+    const credits = t1.app.get(CreditsService);
+    const realReserve = credits.reserve.bind(credits);
+    const realExecutionOf = inbox.executionOf.bind(inbox);
+    let loserReached!: () => void;
+    const loserAtExecutionOf = new Promise<void>((r) => (loserReached = r));
+    let failed = false;
+    // Vencedor (1º a reservar, já com a cerca): espera o perdedor receber `skipped` e falha.
+    vi.spyOn(credits, "reserve").mockImplementation(async (tenantId, n) => {
+      if (failed) return realReserve(tenantId, n);
+      failed = true;
+      await loserAtExecutionOf;
+      throw new Error("Redis fora (simulado)");
+    });
+    // Perdedor: só lê executed_action depois de o vencedor desfazer a cerca.
+    vi.spyOn(inbox, "executionOf").mockImplementation(async (id) => {
+      loserReached();
+      for (let i = 0; i < 200 && (await executions(A, approvalId)).length > 0; i++) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      return realExecutionOf(id);
+    });
+
+    const results = await Promise.allSettled([
+      as(A, () => svc(t1).resume(threadId, true)),
+      as(A, () => svc(t1).resume(threadId, true)),
+    ]);
+    vi.mocked(inbox.executionOf).mockRestore();
+    // Nenhum dos dois devolve `skipped`: o vencedor relança a falha e o perdedor, o conflito.
+    expect(results.map((r) => r.status)).toEqual(["rejected", "rejected"]);
+    expect(placeTrade).not.toHaveBeenCalled();
+    expect(await executions(A, approvalId)).toHaveLength(0);
+
+    // O thread segue esperando a aprovação: a retomada seguinte (reconciliação) executa uma vez.
+    const out = await as(A, () => svc(t1).resume(threadId, true));
+    expect(out.execution).toMatchObject({ approvalId, status: "succeeded" });
+    expect(placeTrade).toHaveBeenCalledTimes(1);
+    expect(await executions(A, approvalId)).toEqual([{ status: "succeeded" }]);
+  });
+
+  it("thread já fechado como skipped com a aprovação approved e sem execução: vira needs_review depois da carência (nunca skipped para sempre)", async () => {
+    const threadId = thread(A);
+    const events = await turn(t1, A, threadId, "compre 12 ações de VALE3");
+    const last = events.at(-1);
+    const approvalId = last?.type === "approval_required" ? last.approval.id : "";
+    await decide(t1, A, approvalId, true);
+    // O estado deixado pela corrida antiga: o nó approval gravou `skipped` e o thread chegou ao END.
+    const graph = (svc(t1) as unknown as { graph: OrchestratorGraph }).graph;
+    await as(A, () =>
+      graph.updateState(
+        { configurable: { thread_id: threadId } },
+        { execution: { approvalId, status: "skipped" } },
+        "approval",
+      ),
+    );
+
+    // Dentro da carência: conflito repetível (a reconciliação tenta de novo), nada fechado.
+    await expect(as(A, () => svc(t1).resume(threadId, true))).rejects.toThrow(
+      ApprovalConflictError,
+    );
+    expect(await executions(A, approvalId)).toHaveLength(0);
+
+    await migratorSql(
+      `UPDATE approval_request SET decided_at = now() - interval '10 minutes' WHERE id = $1`,
+      [approvalId],
+      { tenantId: A.tenantId },
+    );
+    const out = await as(A, () => svc(t1).resume(threadId, true));
+    expect(out.execution).toEqual({ approvalId, status: "needs_review" });
+    expect(await executions(A, approvalId)).toEqual([{ status: "needs_review" }]);
+    expect(placeTrade).not.toHaveBeenCalled();
   });
 
   it("rejeitada: a retomada nunca executa", async () => {

@@ -69,7 +69,9 @@ O seed cria o tenant `demo`, três clientes sintéticos já sincronizados com a 
    franquia mais a taxa de R$ 15,00 (0,5% de R$ 3.000,00), cobrada sempre à parte. O resumo antigo
    (`/api/usage`) continua mostrando o preço de tabela por resolução: R$ 90,00 (R$ 75,00 + a taxa).
    A cobrança começa no mês seguinte ao da migração: numa demo nova, a fatura do mês corrente é 404;
-   suba com `BILLING_START_MONTH=$(date +%Y-%m) docker compose up --build` para vê-la.
+   suba com `BILLING_START_MONTH=$(date +%Y-%m) docker compose up --build` para vê-la (só para
+   demo: em produção, antecipar o início cobra e põe teto no mês da implantação, com o histórico de
+   antes do deploy; a API avisa no log quando o valor é anterior a `billing_config.start_month`).
 
 O mesmo roteiro pela API:
 
@@ -386,8 +388,9 @@ curl -s -X PATCH localhost:3000/api/billing/overage-cap -H "$ADMIN" \
   corrente é calculado na hora com o plano atual (`open`); um job do worker fecha cada mês 1 h depois
   da virada (`closed`, imutável: `invoice` só tem INSERT e SELECT), com o plano vigente no
   fechamento. Tenant sem uso recebe a mensalidade; suspenso também é fechado. Nada é faturado antes de
-  `BILLING_START_MONTH` (padrão: o mês seguinte ao da migração): o mês corrente antes dele é 404, e o
-  mês anterior também é 404 durante a carência de 1 h, até fechar. Mês futuro é 422.
+  `BILLING_START_MONTH` (padrão: o mês seguinte ao da migração): o mês corrente antes dele é 404 e
+  não tem teto, e o mês anterior também é 404 até o job fechá-lo (até 1 h + `INVOICE_TICK_MS`
+  depois da virada). Mês futuro é 422.
 - **Escopos.** Leitura com `chat`; o teto só com `admin`, de R$ 0,00 a R$ 1.000.000,00 (2 casas;
   `null` é 422), e cada mudança grava um evento de auditoria só com o id da chave e os valores
   anterior e novo. `GET /api/usage` continua igual, com o preço de tabela por resolução.

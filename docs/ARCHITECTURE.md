@@ -786,10 +786,15 @@ InvoiceJob a cada INVOICE_TICK_MS → lock billing:invoice-tick → billing_tena
   real no mês do `created_at` (reserva no dia 31 e registro no dia 1: estorna no mês da reserva e soma
   no do registro); sem registro, `release` estorna tudo. O contador só decide o bloqueio; a fatura
   vem sempre do banco.
-- **Execução e AOP.** A execução reserva os 20 créditos antes da cerca `executed_action`: teto
-  atingido → `failed` com `code: overage_cap_reached`, sem rodar o executor nem cobrar (a ordem
-  aprovada não executa semanas depois; o assessor aprova de novo depois de subir o teto). Uma falha
-  transitória da reserva (ex.: Redis fora) desfaz a cerca e relança: a execução é tentada de novo.
+- **Execução e AOP.** A execução reserva os 20 créditos logo DEPOIS de reivindicar a cerca
+  `executed_action` (e antes do executor): só quem venceu a cerca toca o contador. Teto atingido →
+  `failed` com `code: overage_cap_reached`, sem rodar o executor nem cobrar (a ordem aprovada não
+  executa semanas depois; o assessor aprova de novo depois de subir o teto). Uma falha transitória
+  da reserva (ex.: Redis fora) desfaz a cerca e relança: a execução é tentada de novo. Uma retomada
+  concorrente que perdeu a cerca e não acha mais `executed_action` (o vencedor acabou de desfazê-la)
+  também relança (`ApprovalConflictError`), em vez de gravar `skipped`: o thread segue esperando e
+  a retomada seguinte (reconciliação) executa. Um thread que já tenha terminado com `skipped` sem
+  execução e a aprovação `approved` vira `needs_review` na retomada seguinte, passada a carência.
   No AOP, o teto aparece como `skipped/quota_exceeded`.
 - **Fatura.** [`invoice-math.ts`](../apps/api/src/modules/billing/invoice-math.ts): mês civil de São
   Paulo (`monthKey`/`monthRange`, uma só definição); `creditsUsed = Σ credits`, `overageCredits =
@@ -802,11 +807,29 @@ InvoiceJob a cada INVOICE_TICK_MS → lock billing:invoice-tick → billing_tena
   com o plano vigente no fechamento (não há histórico de planos: uma troca na primeira hora de M+1,
   ou um fechamento atrasado, usa o plano novo). Idempotente pelo único `(tenant_id, month)`; tenant
   sem uso recebe a mensalidade; suspenso também é fechado. `invoice` só tem SELECT e INSERT para o
-  `carina_app`: a fatura fechada não muda com uso tardio nem troca de plano. Durante a carência, o
-  mês anterior ainda é 404.
+  `carina_app`: a fatura fechada não muda com uso tardio nem troca de plano. Até o fechamento, o
+  mês anterior ainda é 404: até 1 h + `INVOICE_TICK_MS` depois da virada (a carência mais a espera
+  pela próxima volta do job; 1 h 10 min com o padrão).
 - **Início.** `BILLING_START_MONTH` (env) ou `billing_config.start_month` (o mês seguinte ao da
   migração 0014). Nenhuma fatura antes dele nem antes do mês de criação do tenant (mensalidade
-  inteira, sem pró-rata); o mês corrente antes do início é 404.
+  inteira, sem pró-rata); o mês corrente antes do início é 404 e também não tem teto (o
+  `CreditsService` lê o mesmo início, em cache de 60 s por processo; a reserva ainda soma). Sem
+  isso, o mês da implantação, não faturado, seria bloqueado pelo histórico de antes do deploy (o
+  backfill da 0014). `BILLING_START_MONTH` anterior a `billing_config.start_month` gera um aviso no
+  log na primeira leitura: meses com histórico de antes do deploy passariam a ser cobrados e a ter
+  teto (a dica `$(date +%Y-%m)` do README é só para demo).
+- **Troca de plano (operador).** O plano muda só por SQL. Para o tenant receber o teto padrão do
+  plano novo, zere o teto na mesma instrução (o trigger `tenant_default_cap` preenche):
+  `UPDATE tenant SET plan = 'profissional', overage_cap_brl = NULL WHERE id = '<tenant>';`. Isso
+  SOBRESCREVE um teto que o tenant tenha definido pelo `PATCH /api/billing/overage-cap`; sem o
+  `overage_cap_brl = NULL`, o teto atual é mantido. Num tenant com `overage_uncapped = true` o teto
+  NULL continua "sem teto" (desligue `overage_uncapped` junto para receber o padrão). Vale na reserva
+  seguinte e na fatura aberta; a fatura de um mês já fechado não muda.
+- **Implantação (runbook).** A 0014 faz o backfill de `usage_record.credits` num UPDATE da tabela
+  inteira, que segura `ACCESS EXCLUSIVE` em `usage_record` (o `ALTER TABLE` da mesma migração) até o
+  fim da transação: nesse tempo nenhuma resolução é gravada. Em tabelas grandes, rode a migração numa
+  janela de manutenção. A 0016 tira o `DEFAULT 0` de `credits` (só catálogo, sem reescrever a
+  tabela): todo INSERT precisa gravar os créditos (hoje só `BillingService.record`).
 - **`monthly_quota`.** Deixou de ser limite de cobrança: continua como limite técnico opcional
   (0 = sem limite, o padrão), contado em resoluções pelo `QuotaService`, nos mesmos pontos. O 429
   por quantidade só existe se ele for maior que 0.

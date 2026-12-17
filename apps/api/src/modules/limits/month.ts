@@ -74,3 +74,13 @@ export function monthRange(month: string): { startMs: number; endMs: number } | 
   };
   return { startMs: startOf(year, mon), endMs: startOf(year, mon + 1) };
 }
+
+/** O mês `YYYY-MM` deslocado de `delta` meses (negativo = para trás); mês malformado lança. */
+export function shiftMonth(month: string, delta: number): string {
+  const m = MONTH_RE.exec(month);
+  if (!m) throw new Error(`Mês inválido: ${month}`);
+  const index = Number(m[1]) * 12 + (Number(m[2]) - 1) + delta;
+  const year = Math.floor(index / 12);
+  const mon = index - year * 12 + 1;
+  return `${String(year).padStart(4, "0")}-${String(mon).padStart(2, "0")}`;
+}

@@ -137,6 +137,18 @@ export class InvoiceRepository {
     return row === undefined ? null : toInvoice(row);
   }
 
+  /** Meses (`YYYY-MM`) com fatura fechada do tenant fixado, de `fromMonth` em diante. */
+  async closedMonths(tx: Tx, fromMonth: string): Promise<string[]> {
+    if (!MONTH_RE.test(fromMonth)) {
+      throw new ValidationError("month precisa estar no formato YYYY-MM");
+    }
+    // `month` é YYYY-MM: a ordem de texto em COLLATE "C" é a cronológica, em qualquer locale.
+    const rows = await tx.$queryRaw<{ month: string }[]>`
+      SELECT month FROM invoice WHERE month COLLATE "C" >= ${fromMonth}
+       ORDER BY month COLLATE "C"`;
+    return rows.map((r) => r.month);
+  }
+
   /**
    * Faturas fechadas do tenant fixado, mais novas primeiro (keyset por mês, único por tenant).
    * `cursor` é o `nextCursor` da página anterior (inválido → ValidationError); pede `limit + 1`

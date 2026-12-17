@@ -3,6 +3,7 @@ import { ConfigModule } from "./core/config/config.module.js";
 import { LoggingModule } from "./core/logging/logging.module.js";
 import { RedisModule } from "./core/redis/redis.module.js";
 import { AopsCoreModule } from "./modules/aops/aops-core.module.js";
+import { BillingCoreModule } from "./modules/billing/billing-core.module.js";
 import { DataIngestionCoreModule } from "./modules/data-ingestion/data-ingestion-core.module.js";
 import { ImportsCoreModule } from "./modules/imports/imports-core.module.js";
 import { InboxCoreModule } from "./modules/inbox/inbox-core.module.js";
@@ -28,6 +29,8 @@ import { OrchestratorModule } from "./modules/orchestrator/orchestrator.module.j
  *   disparo idempotente; disparos manuais pelo grupo `aops` do stream `jobs`).
  * - NotificationsCoreModule → NotificationJob (grupo `notify` do stream `notifications` grava as
  *   entregas; envio a cada NOTIFY_TICK_MS com lock global `notify:tick`).
+ * - BillingCoreModule → InvoiceJob (fechamento mensal das faturas a cada INVOICE_TICK_MS com lock
+ *   global `billing:invoice-tick`; o mês M fecha 1 h depois do início de M+1 em São Paulo).
  */
 @Module({
   imports: [
@@ -35,6 +38,7 @@ import { OrchestratorModule } from "./modules/orchestrator/orchestrator.module.j
     LoggingModule.forRoot(),
     RedisModule,
     AopsCoreModule,
+    BillingCoreModule,
     DataIngestionCoreModule,
     ImportsCoreModule,
     InboxCoreModule,

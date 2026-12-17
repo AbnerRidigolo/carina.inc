@@ -102,6 +102,14 @@ export const EnvSchema = z
      */
     AOP_TICK_MS: z.coerce.number().int().min(60_000).default(300_000),
     /**
+     * Intervalo (ms) entre voltas do fechamento mensal das faturas (InvoiceJob). Padrão 10 min;
+     * mínimo 1 min. O mês M fecha na primeira volta depois de 1 h do início de M+1 (São Paulo).
+     */
+    INVOICE_TICK_MS: z.preprocess(
+      emptyToUndefined,
+      z.coerce.number().int().min(60_000).default(600_000),
+    ),
+    /**
      * Símbolos cotados por ciclo do monitor (rodízio sobre a carteira de todos os tenants). Padrão
      * 10 = MARKET_MONITOR_MAX_CALLS_PER_MIN (10) × MARKET_BRAPI_MAX_SYMBOLS_PER_CALL (1).
      */

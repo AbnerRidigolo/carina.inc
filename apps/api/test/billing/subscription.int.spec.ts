@@ -399,6 +399,22 @@ describe("invoice, billing_config e InvoiceRepository (carina_app, sob RLS)", ()
     expect(must(data).credits).toBe(0);
   });
 
+  it("0016: usage_record.credits sem DEFAULT depois do backfill (INSERT sem credits → 23502)", async () => {
+    const [col] = await migratorSql<{ d: string | null; nn: string }>(
+      `SELECT column_default AS d, is_nullable AS nn FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'usage_record' AND column_name = 'credits'`,
+    );
+    expect(col).toEqual({ d: null, nn: "NO" });
+    await expect(
+      migratorSql(
+        `INSERT INTO usage_record (tenant_id, work_type, price_brl, duration_ms)
+         VALUES ($1, 'query', 1.50, 1)`,
+        [tenantA],
+        { tenantId: tenantA },
+      ),
+    ).rejects.toMatchObject({ code: "23502" });
+  });
+
   it("monthLines e monthCredits somam o mês do tenant fixado (linhas por tipo, ordem estável)", async () => {
     const tenant = randomUUID();
     await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Linhas', 'essencial')`, [

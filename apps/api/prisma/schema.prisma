@@ -186,7 +186,7 @@ model UsageRecord {
   valueBrl   Decimal  @default(0) @map("value_brl") @db.Decimal(18, 2)
   durationMs Int      @map("duration_ms")
   /// peso da resolução em créditos no momento do INSERT (CREDITS da billing; >= 0)
-  credits    Int      @default(0)
+  credits    Int
   createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
 
   tenant Tenant  @relation(fields: [tenantId], references: [id], onDelete: Cascade)

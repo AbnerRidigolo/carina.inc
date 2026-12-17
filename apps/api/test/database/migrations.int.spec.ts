@@ -82,8 +82,8 @@ describe("migrações: papéis, grants e RLS (conectado como carina_app)", () =>
     },
     {
       table: "usage_record",
-      insert: `INSERT INTO usage_record (tenant_id, work_type, price_brl, duration_ms)
-               VALUES ($1, 'query', 1.50, 1)`,
+      insert: `INSERT INTO usage_record (tenant_id, work_type, price_brl, duration_ms, credits)
+               VALUES ($1, 'query', 1.50, 1, 1)`,
       update: "UPDATE usage_record SET price_brl = 0",
     },
   ] as const;

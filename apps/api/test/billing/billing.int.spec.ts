@@ -293,8 +293,9 @@ describe("BillingService (carina_app, sob RLS)", () => {
       ["2026-03-01T02:59:59Z", "30.00"],
     ] as const) {
       await migratorSql(
-        `INSERT INTO usage_record (tenant_id, work_type, agents, price_brl, duration_ms, created_at)
-         VALUES ($1, 'query', '{}', $2, 0, $3)`,
+        `INSERT INTO usage_record (tenant_id, work_type, agents, price_brl, duration_ms, credits,
+                                   created_at)
+         VALUES ($1, 'query', '{}', $2, 0, 1, $3)`,
         [tenant, price, at],
         { tenantId: tenant },
       );

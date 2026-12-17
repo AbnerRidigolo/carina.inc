@@ -4,7 +4,9 @@ O CARINA é uma API B2B multi-tenant de inteligência financeira para bancos, fi
 O cliente final faz uma pergunta sobre a própria carteira, um orquestrador aciona agentes
 especialistas em paralelo e responde com streaming. Quando o pedido é uma **ação irreversível**
 (por exemplo, uma ordem de compra), o grafo pausa até que uma pessoa com o escopo certo aprove. A
-execução acontece **no máximo uma vez** e fica cobrada e auditada.
+execução acontece **no máximo uma vez** e fica cobrada e auditada. O tenant paga uma
+**mensalidade com franquia de créditos**, excedente até um teto que ele controla e uma fatura mensal
+calculada pelo próprio CARINA ([Cobrança](#cobrança-mensalidade-créditos-e-fatura)).
 
 Este repositório é a **fase 1** da migração do CARINA de Python para TypeScript/Node.js: o núcleo
 apresentável. A versão Python continua em [`legacy/python`](legacy/python) até a fase 3.
@@ -18,6 +20,7 @@ Redis (limites atômicos, Streams) · LangGraph.js / LangChain.js · Zod compart
 - [Monitor de carteira](#monitor-de-carteira)
 - [Procedimentos agendados (AOPs)](#procedimentos-agendados-aops)
 - [Notificações (webhook e e-mail)](#notificações-webhook-e-e-mail)
+- [Cobrança: mensalidade, créditos e fatura](#cobrança-mensalidade-créditos-e-fatura)
 - [Arquitetura](#arquitetura)
 - [Garantias provadas por testes](#garantias-provadas-por-testes)
 - [Como rodar os testes](#como-rodar-os-testes)
@@ -62,8 +65,11 @@ O seed cria o tenant `demo`, três clientes sintéticos já sincronizados com a 
 2. Peça "compre 100 ações de PETR4". O executor cota PETR4 no servidor (R$ 30,00 na tabela do mock),
    propõe a ordem de R$ 3.000,00, o grafo pausa e a aprovação aparece no painel.
 3. Aprove e confirme. O `worker` retoma o grafo e executa a ordem simulada uma vez. O painel recebe
-   `approval_executed` pelo WebSocket e o uso mostra a execução: R$ 90,00 (R$ 75,00 de preço base
-   + 0,5% de R$ 3.000,00).
+   `approval_executed` pelo WebSocket. A fatura do mês aberta mostra a execução: 20 créditos da
+   franquia mais a taxa de R$ 15,00 (0,5% de R$ 3.000,00), cobrada sempre à parte. O resumo antigo
+   (`/api/usage`) continua mostrando o preço de tabela por resolução: R$ 90,00 (R$ 75,00 + a taxa).
+   A cobrança começa no mês seguinte ao da migração: numa demo nova, a fatura do mês corrente é 404;
+   suba com `BILLING_START_MONTH=$(date +%Y-%m) docker compose up --build` para vê-la.
 
 O mesmo roteiro pela API:
 
@@ -74,7 +80,8 @@ curl -s -X POST localhost:3000/api/chat -H "$APP" -H 'Content-Type: application/
   -d '{"clientId":"cliente-moderado","message":"compre 100 ações de PETR4"}'   # → awaiting_approval
 curl -s -X POST localhost:3000/api/inbox/<approval.id>/decision -H "$APPROVER" \
   -H 'Content-Type: application/json' -d '{"approved":true}'                  # → approved
-curl -s localhost:3000/api/usage -H "$APP"                                    # → execution: 90.00
+curl -s localhost:3000/api/billing/invoice -H "$APP"                          # → execution: 20 créditos, fee 15.00
+curl -s localhost:3000/api/usage -H "$APP"                                    # → execution: 90.00 (tabela)
 ```
 
 Com a chave app, a decisão devolve **403**: ela não tem `inbox:decide`. Esse roteiro roda no CI
@@ -92,8 +99,9 @@ curl -s localhost:3000/api/market/macro -H "$APP"
 `GET /api/market/history/:symbol?range=` completa as três rotas. No CI, o `compose-smoke` só
 consulta a cotação de PETR4; as três rotas são cobertas por
 [`market.e2e.spec.ts`](apps/api/test/market/market.e2e.spec.ts). Cada
-chamada bem-sucedida custa R$ 0,05 (`data_query`), inclusive quando a resposta vem do cache;
-provedor fora (502) ou orçamento de chamadas ao provedor esgotado (503) não é cobrado. Por padrão (`MARKET_MODE=mock`) os preços vêm de uma tabela fixa: PETR4, VALE3, ITUB4,
+chamada bem-sucedida registra um `data_query` (0 crédito: dados não pesam na fatura nem são
+bloqueados pelo teto; R$ 0,05 é o preço de tabela do `/api/usage`), inclusive quando a resposta vem
+do cache; provedor fora (502) ou orçamento de chamadas ao provedor esgotado (503) não registra uso. Por padrão (`MARKET_MODE=mock`) os preços vêm de uma tabela fixa: PETR4, VALE3, ITUB4,
 BBDC4, BBAS3, MGLU3, WEGE3, PRIO3, HGLG11, KNRI11, MXRF11, XPML11, IVVB11 e BOVA11. Qualquer outro
 ticker é `unknown_asset` na demo. Com `MARKET_MODE=live` as cotações vêm da brapi.dev
 (`BRAPI_TOKEN` opcional) e os indicadores do BCB SGS; para conferir os provedores reais uma vez,
@@ -110,7 +118,7 @@ dados entram na carteira sem custo de agregador: **OFX** (extrato bancário e de
 (com mapeamento de colunas ou preset) e **XLSX da Área do Investidor B3**. Escopo `data:write`
 para enviar e `chat` para consultar. O upload responde 202 com um job; um worker faz o parse numa
 thread isolada (limites de 30 s e 512 MB de heap, ajustável por `IMPORT_PARSE_MAX_HEAP_MB`), grava pelo mesmo caminho da ingestão (upsert idempotente,
-`source: "import"`, cada lote de até 1.000 itens cobrado como `data_ingestion` de R$ 0,05) e o
+`source: "import"`, cada lote de até 1.000 itens registrado como `data_ingestion`, 0 crédito) e o
 progresso chega pelo WebSocket. Os bytes do arquivo saem do banco na mesma transação que fecha o
 job.
 
@@ -165,10 +173,12 @@ curl -s -X POST localhost:3000/api/eval/submit -H "$APP" -H 'Content-Type: appli
 # → {"answered":1,"passed":1,"passRate":1,...,"usage":{"workType":"evaluation","priceBrl":"5.00"}}
 ```
 
-O catálogo é grátis. Cada submissão corrigida custa R$ 5,00 (`evaluation`), cobrada uma vez e só
-depois de corrigir, e gasta 1 unidade da cota mensal do tenant (esgotada: 429 com `Retry-After`, sem
-cobrança); entrada inválida (422: caso inexistente, id fora de `^[a-z0-9-]{1,64}$`, mais de 42
-respostas, resposta com mais de 20 000 caracteres) não cobra nem gasta cota. O relatório traz, por
+O catálogo é grátis. Cada submissão corrigida consome 2 créditos (`evaluation`; R$ 5,00 é o preço de
+tabela do `/api/usage`), cobrados uma vez e só depois de corrigir. Teto de excedente atingido: 429
+`overage_cap_reached` com `Retry-After`, sem cobrança (o 429 por quantidade só existe se o tenant
+tiver `monthly_quota` > 0); entrada inválida (422: caso inexistente, id fora de
+`^[a-z0-9-]{1,64}$`, mais de 42 respostas, resposta com mais de 20 000 caracteres) não cobra nem
+reserva créditos. O relatório traz, por
 caso, só contagens (`factsTotal`, `factsMatched`, `forbiddenHits`), nunca o texto dos fatos
 esperados: assim o benchmark não pode ser colhido submetendo respostas erradas (o Python devolvia
 as descrições). Respostas e gabarito nunca vão para log. Não há tela na web nem histórico salvo;
@@ -193,12 +203,12 @@ curl -s -X POST "localhost:3000/api/builder/strategies/<uuid>/backtest?range=1y"
 #    "usage":{"workType":"backtest","priceBrl":"7.50"}}
 ```
 
-Criar, listar e ler são grátis. Cada backtest bem-sucedido custa R$ 7,50 (`backtest`) e gasta 1
-unidade da cota mensal. A ordem é: `range` válido (`5d` a `5y`, padrão `1y`), estratégia do tenant
+Criar, listar e ler são grátis. Cada backtest bem-sucedido consome 3 créditos (`backtest`; R$ 7,50
+de preço de tabela). A ordem é: `range` válido (`5d` a `5y`, padrão `1y`), estratégia do tenant
 (404), histórico pelo `MarketService` (orçamento esgotado: 503 com `Retry-After`; provedor fora:
 502), motor (histórico insuficiente ou fechamento menor ou igual a zero: 422) e só então a reserva
-da cota (esgotada: 429 com `Retry-After`) e a cobrança. Qualquer erro anterior não reserva cota
-nem cobra. Cada tenant guarda no máximo 100 estratégias (a 101ª é 422). O sinal do `sma_cross` é
+dos créditos (teto de excedente atingido: 429 `overage_cap_reached` com `Retry-After`) e a cobrança.
+Qualquer erro anterior não reserva créditos nem cobra. Cada tenant guarda no máximo 100 estratégias (a 101ª é 422). O sinal do `sma_cross` é
 exato e um empate entre as médias significa fora da posição. Limitações: só duas estratégias, sem
 custos de transação nem slippage, sem edição ou remoção de estratégias e sem tela na web; detalhes em
 [ARQUITETURA](docs/ARCHITECTURE.md#17-estratégias-e-backtest-builder) e
@@ -229,9 +239,10 @@ compilação é o limite global de requisições (no teto de 50 AOPs, o 422 vem 
 `clientIds` (1 a 20, sem repetição) são os `externalId` do tenant; um id que ainda não existe é
 aceito, volta em `unknownClientIds` e vira `client_not_found` na execução. Criar ou religar **não
 roda na hora**: o primeiro disparo é o próximo horário da agenda (para rodar já, use `/run`). A hora
-da agenda é a de **São Paulo** (o Python usava UTC). A execução é assíncrona: o worker reserva 1
-unidade da cota **por cliente**, roda os agentes, cobra o tipo de trabalho como o chat e audita no
-Watchtower. O disparo agendado é idempotente (`claimFire`); o disparo manual (`/run`, 1 por AOP por
+da agenda é a de **São Paulo** (o Python usava UTC). A execução é assíncrona: o worker reserva 6
+créditos **por cliente** (teto de excedente atingido: aquele cliente e os seguintes ficam
+`skipped/quota_exceeded`, sem cobrança), roda os agentes, cobra o tipo de trabalho como o chat e
+audita no Watchtower. O disparo agendado é idempotente (`claimFire`); o disparo manual (`/run`, 1 por AOP por
 minuto, senão 409; desligado também é 409) nunca consome o disparo agendado. Limitações: sem edição
 nem remoção (só ligar e desligar), sem tela na web, a notificação `aop.finished` leva só as
 contagens (não o resultado dos agentes), `client_not_found` não entra no histórico de execuções (só no log do worker) e a heurística é só a
@@ -332,6 +343,60 @@ publicação no stream (a mesma perda possível do WebSocket). Detalhes em
 [ARQUITETURA](docs/ARCHITECTURE.md#19-notificações-ao-tenant-notifications) e
 [decisões](docs/DECISOES-E-GARANTIAS.md#notificações-ao-tenant-fase-3-entrega-1).
 
+## Cobrança: mensalidade, créditos e fatura
+
+O tenant paga uma **mensalidade** com uma franquia de **créditos**; o que passar dela é **excedente**,
+cobrado por crédito até um **teto** que o próprio tenant ajusta. O plano é comercial (definido por
+seed/SQL, não pela API):
+
+| Plano (`plan`) | Mensalidade | Créditos incluídos | Excedente por crédito | Teto de excedente padrão |
+|---|---|---|---|---|
+| `essencial` | R$ 990,00 | 500 | R$ 2,50 | R$ 990,00 |
+| `profissional` | R$ 2.990,00 | 2.000 | R$ 2,00 | R$ 2.990,00 |
+| `enterprise` | `contract_fee_brl` | `contract_credits` | `contract_overage_brl` | a mensalidade do contrato |
+
+Créditos por tipo de trabalho: `query` 1, `analysis` 3, `multi_agent_analysis` 6, `optimization` 6,
+`evaluation` 2, `backtest` 3, `execution` 20 e `data_query`/`data_ingestion` 0. A taxa de execução
+(`EXECUTION_FEE_PCT`, 0,5% do valor) é sempre cobrada à parte e não entra no teto. O tenant `demo`
+do seed é `profissional`.
+
+```bash
+ADMIN="Authorization: Bearer <chave com escopo admin>"            # as chaves da demo não têm admin
+curl -s localhost:3000/api/billing/plan -H "$APP"
+# → {"plan":"profissional","monthlyFeeBrl":"2990.00","includedCredits":2000,"overagePriceBrl":"2.00","overageCapBrl":"2990.00"}
+curl -s "localhost:3000/api/billing/invoice?month=2026-12" -H "$APP"   # padrão: o mês corrente
+curl -s "localhost:3000/api/billing/invoices?limit=12" -H "$APP"   # fechadas, mais novas primeiro (nextCursor)
+curl -s -X PATCH localhost:3000/api/billing/overage-cap -H "$ADMIN" \
+  -H 'Content-Type: application/json' -d '{"capBrl":"500.00"}'         # → o plano com o teto novo
+```
+
+- **Teto e bloqueio.** Antes de cada trabalho cobrável o CARINA reserva, num só script atômico no
+  Redis, o pior caso do ponto de entrada (chat e AOP por cliente 6, `evaluation` 2, `backtest` 3,
+  execução 20); depois do registro acerta para os créditos reais e, se o trabalho falha sem registro,
+  estorna tudo. Bloqueia quando `créditos do mês + reserva > incluídos + floor(teto ÷ preço do
+  excedente)`: 429 `overage_cap_reached` com `Retry-After` até o mês seguinte, sem executar nem
+  cobrar. Teto 0 bloqueia só o excedente; dados (`data_*`) nunca são bloqueados. O teto é
+  fail-closed: sem teto só com `overage_uncapped` (seed/SQL). Uma execução aprovada que bate no
+  teto termina `failed` (`overage_cap_reached`), sem rodar; uma falha transitória da reserva (ex.:
+  Redis fora) não encerra a execução, que é tentada de novo. No AOP o teto aparece como
+  `quota_exceeded`.
+- **Fatura.** Mês civil de São Paulo. `creditsUsed = Σ créditos`, `overageCredits = max(0,
+  creditsUsed − incluídos)`, `overageBrl = overageCredits × preço`, `totalBrl = mensalidade +
+  overageBrl + taxas de execução`, cada componente com 2 casas e o total igual à soma deles. O mês
+  corrente é calculado na hora com o plano atual (`open`); um job do worker fecha cada mês 1 h depois
+  da virada (`closed`, imutável: `invoice` só tem INSERT e SELECT), com o plano vigente no
+  fechamento. Tenant sem uso recebe a mensalidade; suspenso também é fechado. Nada é faturado antes de
+  `BILLING_START_MONTH` (padrão: o mês seguinte ao da migração): o mês corrente antes dele é 404, e o
+  mês anterior também é 404 durante a carência de 1 h, até fechar. Mês futuro é 422.
+- **Escopos.** Leitura com `chat`; o teto só com `admin`, de R$ 0,00 a R$ 1.000.000,00 (2 casas;
+  `null` é 422), e cada mudança grava um evento de auditoria só com o id da chave e os valores
+  anterior e novo. `GET /api/usage` continua igual, com o preço de tabela por resolução.
+- **Limitações.** Não há cobrança efetiva (boleto, Pix, cartão, nota fiscal), troca de plano pelo
+  próprio tenant, pró-rata no meio do mês nem tela na web. `monthly_quota` deixou de ser limite de
+  cobrança: é só um limite técnico opcional (0 = sem limite), contado em resoluções. Detalhes em
+  [ARQUITETURA](docs/ARCHITECTURE.md#20-mensalidade-créditos-e-fatura-billing) e
+  [decisões](docs/DECISOES-E-GARANTIAS.md#mensalidade-com-franquia-de-créditos-e-excedente).
+
 ## Arquitetura
 
 ```mermaid
@@ -414,12 +479,12 @@ e `redis:7-alpine`), conectados como `carina_app`, que é `NOSUPERUSER NOBYPASSR
   [`rls-isolation.int.spec.ts`](apps/api/test/database/rls-isolation.int.spec.ts) ("tenant B não
   enxerga import_file de A…").
 - **Benchmark SEAL BR**: catálogo e relatório sem gabarito (o relatório só traz contagens), escopo
-  `eval:run`, cobrança de R$ 5,00 só depois de corrigir (422 não cobra), cota mensal (429 sem
-  cobrança) e nenhuma resposta nos logs:
+  `eval:run`, cobrança só depois de corrigir (422 não cobra), cota (429 sem cobrança) e
+  nenhuma resposta nos logs:
   [`evaluation.e2e.spec.ts`](apps/api/test/evaluation/evaluation.e2e.spec.ts),
   [`grading.spec.ts`](apps/api/src/modules/evaluation/grading.spec.ts).
 - **Estratégias e backtest**: escopo `builder:run`, estratégia de outro tenant é 404, o backtest
-  cobra R$ 7,50 uma vez e só no sucesso, e 404, 422, 502, 503 e 429 não cobram:
+  cobra uma vez e só no sucesso, e 404, 422, 502, 503 e 429 não cobram:
   [`builder.e2e.spec.ts`](apps/api/test/builder/builder.e2e.spec.ts),
   [`backtest.spec.ts`](apps/api/src/modules/builder/backtest.spec.ts).
 - **Procedimentos agendados (AOPs)**: escopo `aops:manage`, AOP de outro tenant é 404, criar não
@@ -435,6 +500,14 @@ e `redis:7-alpine`), conectados como `carina_app`, que é `NOSUPERUSER NOBYPASSR
   [`notifications.e2e.spec.ts`](apps/api/test/notifications/notifications.e2e.spec.ts),
   [`delivery.int.spec.ts`](apps/api/test/notifications/delivery.int.spec.ts),
   [`webhook.channel.spec.ts`](apps/api/src/modules/notifications/channels/webhook.channel.spec.ts).
+- **Mensalidade**: reservas concorrentes no limite do teto nunca passam dele, o contador ausente
+  no meio do mês é semeado pelo banco, a fatura fechada não muda com novo uso nem com troca de
+  plano, dois fechamentos concorrentes gravam uma fatura só, fatura de outro tenant é 404 e o teto
+  só muda com `admin` (auditado):
+  [`credits.int.spec.ts`](apps/api/test/billing/credits.int.spec.ts),
+  [`credits.e2e.spec.ts`](apps/api/test/billing/credits.e2e.spec.ts),
+  [`invoice.int.spec.ts`](apps/api/test/billing/invoice.int.spec.ts),
+  [`subscription.e2e.spec.ts`](apps/api/test/billing/subscription.e2e.spec.ts).
 - **Fluxo completo** pela fiação de produção:
   [`full-flow.e2e.spec.ts`](apps/api/test/flow/full-flow.e2e.spec.ts).
 
@@ -490,6 +563,9 @@ limite conhecido:
   de fatos (uma resposta certa com outras palavras reprova); as submissões não são guardadas; o
   dataset é estático (42 casos no código); não há tela na web.
 - **Sem API administrativa** para suspender tenant ou revogar chave; a revogação vale em até 60 s.
+- **Cobrança só calculada.** A fatura é calculada e fechada, mas não há meio de pagamento, troca de
+  plano pelo tenant, pró-rata nem tela; a fatura fechada usa o plano vigente no fechamento (não há
+  histórico de planos).
 - **Importação sem arquivo real.** OFX, CSV e a planilha da B3 foram reconstruídos da documentação
   pública; PDF SINACOR, `INVSTMTRS` e o resto estão em
   [Importação de arquivos](docs/DECISOES-E-GARANTIAS.md#importação-de-arquivos-fase-2-entrega-1).

@@ -47,6 +47,9 @@ x-runtime-env: &runtime-env
   SMTP_USER: ${SMTP_USER:-}
   SMTP_PASSWORD: ${SMTP_PASSWORD:-}
   SMTP_FROM: ${SMTP_FROM:-}
+  # Primeiro mês faturado (YYYY-MM). Vazio: o mês seguinte ao da migração, então numa demo nova a
+  # fatura do mês corrente é 404; suba com BILLING_START_MONTH=$(date +%Y-%m) para vê-la.
+  BILLING_START_MONTH: ${BILLING_START_MONTH:-}
   OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
   GROQ_API_KEY: ${GROQ_API_KEY:-}
   NVIDIA_API_KEY: ${NVIDIA_API_KEY:-}

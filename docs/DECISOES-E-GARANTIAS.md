@@ -366,6 +366,50 @@ verificação da assinatura no [README](../README.md#notificações-webhook-e-e-
   envios falham com `config_missing` até o `rotate-secret`).
 - **Texto do e-mail fixo.** Sem template configurável nem HTML.
 
+## Mensalidade com franquia de créditos e excedente
+
+Rotas em `/api/billing` (fluxo, reserva e fechamento em
+[ARCHITECTURE.md](ARCHITECTURE.md#20-mensalidade-créditos-e-fatura-billing); uso no
+[README](../README.md#cobrança-mensalidade-créditos-e-fatura); desenho no
+[spec](superpowers/specs/2026-12-01-mensalidade-design.md), cujas decisões do §7 valem como
+requisito). Substitui a cobrança por resolução como modelo de faturamento: os preços por resolução
+das seções anteriores (R$ 1,50 a R$ 75,00) continuam gravados em `usage_record.price_brl` e no
+`GET /api/usage`, mas só como preço de tabela; a "cota mensal" dessas seções é hoje o limite
+técnico opcional descrito abaixo. Decisões e o motivo de cada uma:
+
+| Tema | Decisão | Motivo (e alternativa descartada) |
+| --- | --- | --- |
+| Planos | `essencial` R$ 990,00 / 500 créditos / R$ 2,50 por crédito excedente / teto padrão R$ 990,00; `profissional` R$ 2.990,00 / 2.000 / R$ 2,00 / R$ 2.990,00; `enterprise` com mensalidade, créditos e excedente do contrato (colunas do tenant, obrigatórias por CHECK). Catálogo no código; plano só por seed/SQL | Valores nossos (o usuário delegou). Três planos não justificam tabela editável nem rota de admin; troca de plano é comercial |
+| Créditos | `query` 1, `analysis` 3, `multi_agent_analysis` 6, `optimization` 6, `evaluation` 2, `backtest` 3, `execution` 20, `data_*` 0; gravados em cada `usage_record` no INSERT | A fatura soma o gravado: mudar um peso não reescreve meses passados. Dados não pesam para não desestimular a ingestão |
+| Taxa de execução | `fee_brl` (0,5% do valor) sempre cobrada à parte, fora do teto | O teto limita o excedente de créditos, que o assessor controla; a taxa acompanha o valor executado e já foi aprovada por uma pessoa |
+| Excedente e teto | Sem bloqueio ao fim da franquia; bloqueio só quando `créditos do mês + reserva > incluídos + floor(teto ÷ preço)` → 429 `overage_cap_reached` com `Retry-After` até o próximo mês, sem executar nem cobrar. Teto 0 bloqueia só o excedente; `data_*` nunca bloqueiam | O assessor não é bloqueado no meio do mês sem ter atingido o teto que vê; a fatura não traz surpresa |
+| Teto fail-closed | Coluna obrigatória com o padrão do plano (trigger); sem teto só com `overage_uncapped = true` (seed/SQL), e a API mostra `overageCapBrl: null` só nesse caso; teto NULL sem uncapped é erro, nunca "sem teto" | Um tenant novo esquecido sem teto gastaria sem limite (achado da revisão) |
+| Quem muda o teto | `PATCH /api/billing/overage-cap` com chave `admin` do próprio tenant, de 0 a 1.000.000,00 (2 casas; `null`, número ou chave extra → 422); grava pela função `set_overage_cap` (SECURITY DEFINER, só o tenant fixado), que também desliga `overage_uncapped`; um evento de auditoria por mudança (canal `billing`, só o id da chave e os valores anterior e novo), na mesma transação | Abrir uma política de UPDATE em `tenant` deixaria o `carina_app` mudar plano, limites e suspensão. O teto que o admin define tem de valer, mesmo para quem estava sem teto |
+| Reserva sem corrida | Script Lua único reserva o pior caso do ponto de entrada (chat e AOP por cliente 6, `evaluation` 2, `backtest` 3, execução 20), acerta para o real depois do registro (no mês do `created_at`) e estorna tudo se o trabalho falha sem registro; contador ausente é semeado com `SUM(credits)` do banco via `SET NX` | Checar e somar separados deixaria réplicas concorrentes passarem do teto; o banco continua a fonte da fatura, e o contador só decide o bloqueio |
+| Execução no teto | A execução aprovada que bate no teto termina `failed` (`overage_cap_reached`) sem rodar o executor; uma falha transitória da reserva (ex.: Redis fora) desfaz a cerca e relança, para nova tentativa | Uma ordem aprovada não deve executar semanas depois, no mês seguinte; uma instabilidade não pode perder uma ordem que cabia no teto. Custo: o assessor aprova de novo depois de subir o teto |
+| AOP no teto | Aparece como `skipped/quota_exceeded` daquele cliente e dos seguintes | O CHECK de `aop_run.failure_code` e o contrato só aceitam três códigos; um código novo exigiria migração sem mudar o comportamento. Custo: o histórico não distingue cota de teto |
+| Fatura | Mês civil de São Paulo; `totalBrl = mensalidade + excedente + taxas`, cada componente arredondado a 2 casas e o total igual à soma deles (CHECK); linhas por tipo de trabalho | Arredondar só o total faria a soma dos componentes exibidos diferir do total por centavos |
+| Aberta e fechada | Mês corrente calculado na hora com o plano atual (`open`); o mês M fecha 1 h depois do início de M+1, idempotente pelo único `(tenant_id, month)`, com o plano vigente no fechamento; `invoice` só tem SELECT e INSERT para o `carina_app`. Tenant sem uso recebe a mensalidade; suspenso também é fechado | A carência deixa os registros em voo terminarem; a fatura fechada nunca muda (nem com uso tardio, nem com troca de plano). Sem histórico de planos, uma troca na primeira hora de M+1 (ou um fechamento atrasado) usa o plano novo em M |
+| Início | `BILLING_START_MONTH` ou `billing_config.start_month` (o mês seguinte ao da migração); nenhuma fatura antes dele nem antes do mês de criação do tenant (mensalidade inteira, sem pró-rata). Mês corrente antes do início → 404; mês passado sem fatura (inclusive o anterior, durante a carência) → 404; mês futuro → 422 | Nada retroativo nem mês parcial cobrado |
+| Escopos | Leitura (`plan`, `invoice`, `invoices`) com `chat`, como o `GET /api/usage`; o teto só com `admin` | Quem conversa precisa ver o que gasta; mudar o limite de gasto é decisão de quem administra a conta |
+| `monthly_quota` | Deixou de ser limite de cobrança; continua como limite técnico opcional (0 = sem limite, o padrão), contado em resoluções pelo `QuotaService`, nos mesmos pontos; o 429 por quantidade só existe se ele for maior que 0 | Mantido como freio anti-abuso sem mexer nos pontos de entrada; o limite de gasto é o teto |
+| `GET /api/usage` | Continua igual (resumo por resolução com o preço de tabela) | Compatibilidade; a fatura é a fonte do que é cobrado |
+
+### Limitações da mensalidade
+
+- **Sem cobrança efetiva.** A fatura é calculada e fechada, mas boleto, Pix, cartão e nota fiscal
+  ficam para um meio de pagamento a escolher.
+- **Sem troca de plano pelo tenant.** O plano muda só por seed/SQL (decisão comercial).
+- **Sem pró-rata.** O mês de criação do tenant e uma troca de plano no meio do mês não são
+  proporcionalizados.
+- **Sem tela na web.** Plano, fatura e teto só existem pela API; o web ainda não mostra mensagem
+  própria para `overage_cap_reached`.
+- **Plano vigente no fechamento.** Não há histórico de planos (ver a tabela acima).
+- **Monitor fora da mensalidade.** O monitoramento por cliente não é cobrado pela plataforma.
+- **Contador pode divergir.** Se a resposta de um EVAL se perde depois de o Redis somar, o
+  contador fica até 20 créditos acima no resto do mês (até a chave sumir e ser semeada pelo banco);
+  isso só antecipa o bloqueio, nunca muda a fatura.
+
 ## Garantias provadas por testes
 
 Cada linha cita o arquivo e o teste que a prova. Os testes de integração e E2E rodam contra
@@ -472,6 +516,12 @@ Postgres e Redis reais (no CI, `pgvector/pgvector:pg17` e `redis:7-alpine`), con
 | **Notificações: expurgo e chave**: a função do expurgo nunca apaga entrega de 29 dias, nem com corte de agora ou do futuro; `NOTIFY_MODE=live` recusa a chave de dev e a da demo; URL gravada normalizada | [`notifications.int.spec.ts`](../apps/api/test/notifications/notifications.int.spec.ts) ("purgeOld apaga > 30 dias…"); [`env.spec.ts`](../apps/api/src/core/config/env.spec.ts) ("NOTIFY_MODE=live recusa chave pública…"); [`notifications.controller.spec.ts`](../apps/api/src/modules/notifications/notifications.controller.spec.ts) ("grava a URL normalizada…") |
 | **Notificações: listagem de entregas** sem payload, mais novas primeiro, filtro por destino e status, cursor | [`notifications.e2e.spec.ts`](../apps/api/test/notifications/notifications.e2e.spec.ts) ("listagem de entregas: sem payload…") |
 | **Chave de demo tem `notifications:manage`** | [`seed.int.spec.ts`](../apps/api/test/seed/seed.int.spec.ts) ("chave de demo tem notifications:manage") |
+| **Mensalidade: teto sem corrida**: 20 reservas concorrentes em 4 réplicas com folga para 10 → exatamente 10 passam; chave ausente no meio do mês é semeada pelo banco (o teto não zera); mudar plano ou teto vale na reserva seguinte; reserva no último segundo do mês e registro no seguinte acerta no mês do registro | [`credits.int.spec.ts`](../apps/api/test/billing/credits.int.spec.ts) ("20 reservas concorrentes de 6 créditos com folga para 10, em 4 réplicas → exatamente 10 passam", "chave ausente no meio do mês é semeada com SUM(credits) do banco (o teto não zera)", "mudar plano ou teto vale na reserva seguinte", "reserva no último segundo do mês e settle no mês seguinte: estorna lá, soma no mês do registro") |
+| **Mensalidade: bloqueio pelo teto**: chat com o teto atingido → 429 `overage_cap_reached` com `Retry-After`, sem `usage_record`; a reserva é acertada para o real e estornada na falha; ingestão com teto 0 segue 201 | [`credits.e2e.spec.ts`](../apps/api/test/billing/credits.e2e.spec.ts) ("chat com o teto atingido → 429 overage_cap_reached com Retry-After, sem usage_record", "turno concluído acerta a reserva (6) para os créditos reais (query = 1)", "falha do chat estorna a reserva e não cobra", "ingestão de dados com teto 0 e franquia esgotada segue 201 (data_* nunca bloqueia)") |
+| **Mensalidade: fatura fechada imutável e fechamento idempotente**: fecha só 1 h depois da virada; dois fechamentos concorrentes gravam uma fatura; a fechada não muda com novo uso nem com troca de plano; `carina_app` não faz UPDATE nem DELETE em `invoice`; tenant sem uso recebe a mensalidade | [`invoice.int.spec.ts`](../apps/api/test/billing/invoice.int.spec.ts) ("fecha o mês anterior só depois de 1 h da virada (São Paulo)", "dois workers → uma fatura", "tenant sem uso → fatura com só a mensalidade", "fatura fechada não muda depois de novo usage_record com created_at forçado no mês, nem de troca de plano", "suspenso é fechado"); [`subscription.int.spec.ts`](../apps/api/test/billing/subscription.int.spec.ts) ("insertClosed duas vezes → uma linha…", "invoice: carina_app não faz UPDATE nem DELETE (42501)", "RLS de invoice isola tenants…") |
+| **Mensalidade: rotas**: plano com os valores do catálogo (enterprise pelo contrato; sem teto só com uncapped); fatura do mês corrente aberta com linhas, só do tenant da chave; fatura de outro tenant → 404; mês futuro → 422; antes do início → 404; lista de fechadas paginada; `PATCH` do teto sem `admin` → 403, com `admin` muda (2 casas) e audita só id e valores; `1000000.01`, `null`, número ou chave extra → 422; `GET /api/usage` igual | [`subscription.e2e.spec.ts`](../apps/api/test/billing/subscription.e2e.spec.ts) |
+| **Mensalidade: escrita do teto no banco**: `set_overage_cap` muda só o tenant fixado e devolve o anterior; sem tenant fixado → 42501; fora de 0..1.000.000,00 ou com mais de 2 casas → 22023; UPDATE direto do `carina_app` em `tenant` não acha linha | [`subscription.int.spec.ts`](../apps/api/test/billing/subscription.int.spec.ts) ("set_overage_cap (migração 0015, carina_app)"); [`migrations.int.spec.ts`](../apps/api/test/database/migrations.int.spec.ts) ("toda função SECURITY DEFINER é do migrator…") |
+| **Tenant de demo é `profissional`** com o teto padrão, e a chave app não muda o teto (403) | [`seed.int.spec.ts`](../apps/api/test/seed/seed.int.spec.ts) ("tenant de demo é profissional com o teto padrão do plano…", "demo é profissional: GET /api/billing/plan com a chave app devolve os valores do plano", "a chave app não tem admin: não muda o teto de excedente (403)") |
 | **Chave de demo tem `aops:manage`** e o seed reescopa chave existente | [`seed.int.spec.ts`](../apps/api/test/seed/seed.int.spec.ts) ("chave de demo tem aops:manage", "rodar o seed de novo reescopa uma chave existente (banco semeado antes ganha market:read, eval:run, builder:run e aops:manage)") |
 
 ## Como rodar os testes
@@ -622,6 +672,9 @@ O que **não** está feito ou tem limite conhecido na fase 1:
 - **Streams sem `MAXLEN`.** `jobs`, `inbox.events`, `notifications` e as DLQs crescem sem limite.
 - **Atualização após aprovar.** Na UI, o painel de uso só se atualiza no fim de um turno de chat
   ou pelo botão "Atualizar", não quando chega `approval_executed`.
+- **Cobrança só calculada.** A mensalidade gera fatura, mas não há meio de pagamento, troca de
+  plano pelo tenant, pró-rata nem tela; ver
+  [Limitações da mensalidade](#limitações-da-mensalidade).
 - **Uma instância só foi exercitada na demo.** Réplicas são seguras por desenho e por teste
   (consumidores concorrentes, locks), mas não houve teste de carga.
 

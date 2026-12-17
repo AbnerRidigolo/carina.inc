@@ -76,6 +76,8 @@ export const REDIS_DBS = {
  * - billing/credits.e2e.spec.ts divide com billing/billing.e2e.spec.ts, que não lê nem grava chaves
  *   (só o rate limit dos próprios tenants); o teto só lê e apaga as chaves `credits:`/`quota:` dos
  *   próprios tenants e sobe sem workers.
+ * - billing/subscription.e2e.spec.ts divide com billing/billing.e2e.spec.ts pelo mesmo motivo; só
+ *   usa as chaves de limite dos próprios tenants e sobe sem workers.
  */
 export const SHARED_REDIS_DBS = {
   int: {
@@ -87,6 +89,7 @@ export const SHARED_REDIS_DBS = {
   e2e: {
     "notifications/notifications.e2e.spec.ts": "routes/route-scopes.e2e.spec.ts",
     "billing/credits.e2e.spec.ts": "billing/billing.e2e.spec.ts",
+    "billing/subscription.e2e.spec.ts": "billing/billing.e2e.spec.ts",
   },
 } as const satisfies {
   int: Record<string, keyof (typeof REDIS_DBS)["int"]>;

@@ -6,9 +6,11 @@
  * `demo` só é criado aqui, então as contagens filtram por ele.
  */
 import http from "node:http";
+import { SubscriptionPlanSchema } from "@carina/shared";
 import { Redis } from "ioredis";
 import request from "supertest";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { BillingModule } from "../../src/modules/billing/billing.module.js";
 import { ChatModule } from "../../src/modules/chat/chat.module.js";
 import { hashApiKey } from "../../src/modules/tenancy/api-key.js";
 import {
@@ -306,7 +308,7 @@ describe("seed de demo", () => {
       let server: http.Server;
 
       beforeAll(async () => {
-        t = await createTestApp({ imports: [ChatModule], redisDb: REDIS_DB });
+        t = await createTestApp({ imports: [ChatModule, BillingModule], redisDb: REDIS_DB });
         server = t.app.getHttpServer() as http.Server;
       });
 
@@ -324,6 +326,28 @@ describe("seed de demo", () => {
           .set("Authorization", `Bearer ${DEFAULT_DEMO_APP_KEY}`)
           .send({ approved: true });
         expect(decision.status).toBe(403);
+      });
+
+      it("demo é profissional: GET /api/billing/plan com a chave app devolve os valores do plano", async () => {
+        const res = await request(server)
+          .get("/api/billing/plan")
+          .set("Authorization", `Bearer ${DEFAULT_DEMO_APP_KEY}`);
+        expect(res.status).toBe(200);
+        expect(SubscriptionPlanSchema.parse(res.body)).toEqual({
+          plan: "profissional",
+          monthlyFeeBrl: "2990.00",
+          includedCredits: 2000,
+          overagePriceBrl: "2.00",
+          overageCapBrl: "2990.00",
+        });
+      });
+
+      it("a chave app não tem admin: não muda o teto de excedente (403)", async () => {
+        const res = await request(server)
+          .patch("/api/billing/overage-cap")
+          .set("Authorization", `Bearer ${DEFAULT_DEMO_APP_KEY}`)
+          .send({ capBrl: "1" });
+        expect(res.status).toBe(403);
       });
 
       it("a chave aprovadora tem inbox:decide (passa do 403; aprovação inexistente → 404)", async () => {

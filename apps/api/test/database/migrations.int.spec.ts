@@ -287,6 +287,7 @@ describe("migrações: papéis, grants e RLS (conectado como carina_app)", () =>
       "notification_purge_old",
       "resolve_api_key",
       "resolve_api_key_by_id",
+      "set_overage_cap",
     ]);
     for (const f of fns) {
       expect({ ...f, name: f.name }).toEqual({

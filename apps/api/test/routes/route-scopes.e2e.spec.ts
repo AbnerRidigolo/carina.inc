@@ -97,6 +97,9 @@ describe("Escopos das rotas registradas", () => {
         "GET /aops/:id",
         "GET /aops/:id/runs",
         "GET /audit",
+        "GET /billing/invoice",
+        "GET /billing/invoices",
+        "GET /billing/plan",
         "GET /builder/strategies",
         "GET /builder/strategies/:id",
         "GET /clients",
@@ -118,6 +121,7 @@ describe("Escopos das rotas registradas", () => {
         "GET /usage",
         "DELETE /notifications/destinations/:id",
         "PATCH /aops/:id",
+        "PATCH /billing/overage-cap",
         "PATCH /notifications/destinations/:id",
         "POST /aops",
         "POST /aops/:id/run",
@@ -158,7 +162,7 @@ describe("Escopos das rotas registradas", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("escopo exigido de cada rota (inbox: listagem chat OU inbox:decide, decisão inbox:decide; chat e ticket: chat)", () => {
+  it("escopo exigido de cada rota (inbox: listagem chat OU inbox:decide, decisão inbox:decide; chat e ticket: chat; teto de excedente: admin)", () => {
     const expected = (r: RouteInfo): { all: string[]; any: string[] } => {
       if (r.route === "GET /clients/:clientId/inbox")
         return { all: [], any: ["chat", "inbox:decide"] };
@@ -168,6 +172,7 @@ describe("Escopos das rotas registradas", () => {
       if (r.route.startsWith("GET /market/")) return { all: ["market:read"], any: [] };
       if (r.route.includes("/aops")) return { all: ["aops:manage"], any: [] };
       if (r.route.includes("/notifications/")) return { all: ["notifications:manage"], any: [] };
+      if (r.route === "PATCH /billing/overage-cap") return { all: ["admin"], any: [] };
       if (r.route.includes("/builder/")) return { all: ["builder:run"], any: [] };
       if (r.route.startsWith("GET /eval/") || r.route === "POST /eval/submit")
         return { all: ["eval:run"], any: [] };

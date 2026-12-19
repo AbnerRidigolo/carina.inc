@@ -22,6 +22,17 @@ export const ChatRequestSchema = z
   .strict();
 export type ChatRequest = z.infer<typeof ChatRequestSchema>;
 
+/**
+ * Custo do turno: tipo de trabalho, créditos do `usage_record` (spec 2026-12-01-mensalidade §4.6:
+ * o que a web mostra) e o preço de tabela antigo (`priceBrl`, mantido por compatibilidade).
+ */
+export const ChatUsageSchema = z.object({
+  workType: WorkTypeSchema,
+  priceBrl: MoneySchema,
+  credits: z.number().int().nonnegative(),
+});
+export type ChatUsage = z.infer<typeof ChatUsageSchema>;
+
 /** Status de um turno (o `awaiting_approval` vem do banco: aprovação pendente e não vencida). */
 export const ChatTurnStatusSchema = z.enum(["completed", "awaiting_approval"]);
 export type ChatTurnStatus = z.infer<typeof ChatTurnStatusSchema>;
@@ -43,7 +54,7 @@ export const ChatEventSchema = z.discriminatedUnion("type", [
     threadId: z.string(),
     status: ChatTurnStatusSchema,
     answer: z.string(),
-    usage: z.object({ workType: WorkTypeSchema, priceBrl: MoneySchema }),
+    usage: ChatUsageSchema,
     compliance: z.object({ auditId: z.string(), flags: z.array(ComplianceFlagSchema) }),
   }),
   z.object({ type: z.literal("error"), code: z.string(), traceId: z.string() }),
@@ -72,7 +83,7 @@ export const ChatResponseSchema = z.object({
   results: z.record(z.string(), z.unknown()),
   answer: z.string(),
   approval: ApprovalViewSchema.optional(),
-  usage: z.object({ workType: WorkTypeSchema, priceBrl: MoneySchema }),
+  usage: ChatUsageSchema,
   compliance: z.object({ auditId: z.string(), flags: z.array(ComplianceFlagSchema) }),
 });
 export type ChatResponse = z.infer<typeof ChatResponseSchema>;

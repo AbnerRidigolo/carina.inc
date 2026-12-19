@@ -81,7 +81,7 @@ Três modos de integração, dependendo da maturidade do cliente:
 *Modo 1 — Agente único:* o cliente integra um agente específico para um caso de
 uso pontual. Exemplo: uma fintech de crédito integra só o Categorizer para
 enriquecer o perfil de crédito com dados de comportamento financeiro real.
-Tempo de integração: horas. Custo: por resolução.
+Tempo de integração: horas. Custo: mensalidade do plano (franquia de créditos).
 
 *Modo 2 — Time de agentes configurado:* o cliente define um conjunto de agentes
 e os fluxos entre eles via AOPs (Agent Operating Procedures em linguagem natural).
@@ -98,19 +98,38 @@ Tempo de integração: 6 semanas. Custo: revenue share + fee mensal.
 
 **MODELO DE PRECIFICAÇÃO**
 
-Por trabalho realizado, não por assento. O cliente paga pela resolução:
+Mensalidade previsível com franquia de créditos, não por assento. Cada tipo de trabalho consome
+créditos; o que passar da franquia é cobrado como excedente, até um teto de gasto que o próprio
+cliente controla. Assim o assessor não hesita antes de cada pergunta e a fatura não traz surpresa.
 
-| Tipo de trabalho | Agentes envolvidos | Preço base B2B |
+| Plano | Mensalidade | Créditos incluídos | Excedente por crédito | Teto de excedente padrão |
+|---|---|---|---|---|
+| **Essencial** | R$ 990,00 | 500 | R$ 2,50 | R$ 990,00 |
+| **Profissional** | R$ 2.990,00 | 2.000 | R$ 2,00 | R$ 2.990,00 |
+| **Enterprise** | contrato | contrato | contrato | a mensalidade do contrato |
+
+| Tipo de trabalho | Agentes envolvidos | Créditos |
 |---|---|---|
-| **Query** | Navigator ou agente único | R$ 1,50/resolução |
-| **Analysis** | Insight, Risk, Predictor (1 agente) | R$ 7,50/resolução |
-| **Multi-agent Analysis** | 2+ agentes em paralelo | R$ 15,00/resolução |
-| **Optimization** | Tax Optimizer, Rebalancer | R$ 30,00/resolução |
-| **Execution** | Executor + aprovação | R$ 75,00 + fee sobre valor |
-| **Monitoramento 24/7** | Monitor (por cliente monitorado) | R$ 50,00/cliente/mês |
+| **Query** | Navigator ou agente único | 1 |
+| **Analysis** | Insight, Risk, Predictor (1 agente) | 3 |
+| **Multi-agent Analysis** | 2+ agentes em paralelo | 6 |
+| **Optimization** | Tax Optimizer, Rebalancer | 6 |
+| **Evaluation** | Benchmark SEAL BR | 2 |
+| **Backtest** | Builder Layer | 3 |
+| **Execution** | Executor + aprovação | 20 + taxa de 0,5% sobre o valor executado |
+| **Dados** (consulta e ingestão) | Data Engine | 0 |
 
-Contratos enterprise (acima de 1.000 resoluções/mês): desconto por volume,
-SLA garantido, suporte dedicado. Range: R$ 95K–590K/ano.
+- **Excedente:** acima da franquia, cada crédito custa o preço do plano. O cliente nunca é
+  bloqueado ao fim da franquia; só ao atingir o teto de excedente (o padrão do plano, ajustável
+  de R$ 0,00 a R$ 1.000.000,00 por uma chave de administração; teto R$ 0,00 = sem excedente).
+- **Taxa de execução:** sempre cobrada à parte e fora do teto.
+- **Fatura:** mensalidade + excedente + taxas de execução, calculada pelo próprio CARINA e
+  auditável linha a linha; o mês fechado não muda mais.
+- **Enterprise:** mensalidade, créditos e preço do excedente negociados por contrato (volume,
+  SLA garantido, suporte dedicado). Range: R$ 95K–590K/ano.
+- **Monitoramento 24/7** (Monitor, por cliente monitorado): preço de referência R$ 50,00/cliente/mês,
+  fora da mensalidade e ainda não cobrado pela plataforma (negociado à parte).
+- O pagamento em si (boleto, Pix, cartão, nota fiscal) ainda é feito fora da plataforma.
 
 ---
 
@@ -384,7 +403,8 @@ Com uma bigtech:
 > de 2 anos de desenvolvimento que você precisaria para entender esse mercado."
 
 Com uma startup:
-> "Você paga por resolução, não por assento. Não tem custo fixo de IA. Não tem
+> "Você paga uma mensalidade previsível com franquia de créditos, não por assento, e
+> controla o teto do excedente. Não tem custo de IA fora do plano. Não tem
 > engenheiro de ML para manter. Chama a API, define o contexto do seu produto em
 > linguagem natural, e os agentes do CARINA fazem o trabalho. Você foca em
 > distribuição."

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { monthKey, monthRange } from "./month.js";
+import { monthKey, monthRange, shiftMonth } from "./month.js";
 
 describe("monthKey (America/Sao_Paulo)", () => {
   it("vira o mês à meia-noite de São Paulo (03:00 UTC), não à meia-noite UTC", () => {
@@ -31,5 +31,19 @@ describe("monthRange", () => {
   it("rejeita meses inválidos", () => {
     for (const bad of ["2026-13", "2026-00", "2026-1", "26-01", "2026/01", "", "2026-01-01"])
       expect(monthRange(bad)).toBeUndefined();
+  });
+});
+
+describe("shiftMonth", () => {
+  it("anda meses para frente e para trás, atravessando o ano", () => {
+    expect(shiftMonth("2026-01", -1)).toBe("2025-12");
+    expect(shiftMonth("2026-12", 1)).toBe("2027-01");
+    expect(shiftMonth("2026-05", 0)).toBe("2026-05");
+    expect(shiftMonth("2026-05", 14)).toBe("2027-07");
+  });
+
+  it("mês malformado → erro", () => {
+    expect(() => shiftMonth("2026-13", 1)).toThrow();
+    expect(() => shiftMonth("abc", 1)).toThrow();
   });
 });

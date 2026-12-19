@@ -14,7 +14,7 @@
  *   `BILLING_START_MONTH` da env, se definida, tem precedência sobre `billing_config`.
  */
 import type { Invoice, InvoiceLine, InvoicePage, WorkType } from "@carina/shared";
-import { Inject, Injectable } from "@nestjs/common";
+import { Inject, Injectable, Logger } from "@nestjs/common";
 import { ENV } from "../../core/config/config.module.js";
 import type { Env } from "../../core/config/env.js";
 import { TenantContext } from "../../core/context/tenant-context.js";
@@ -104,6 +104,9 @@ const isoOf = (ms: number): string => new Date(ms).toISOString();
 
 @Injectable()
 export class InvoiceRepository {
+  private readonly logger = new Logger(InvoiceRepository.name);
+  private envChecked = false;
+
   constructor(
     @Inject(TenantPrismaService) private readonly db: TenantPrismaService,
     @Inject(ENV) private readonly env: Pick<Env, "BILLING_START_MONTH">,
@@ -135,6 +138,18 @@ export class InvoiceRepository {
       SELECT ${INVOICE_COLUMNS} FROM invoice WHERE month = ${month}`;
     const row = rows[0];
     return row === undefined ? null : toInvoice(row);
+  }
+
+  /** Meses (`YYYY-MM`) com fatura fechada do tenant fixado, de `fromMonth` em diante. */
+  async closedMonths(tx: Tx, fromMonth: string): Promise<string[]> {
+    if (!MONTH_RE.test(fromMonth)) {
+      throw new ValidationError("month precisa estar no formato YYYY-MM");
+    }
+    // `month` é YYYY-MM: a ordem de texto em COLLATE "C" é a cronológica, em qualquer locale.
+    const rows = await tx.$queryRaw<{ month: string }[]>`
+      SELECT month FROM invoice WHERE month COLLATE "C" >= ${fromMonth}
+       ORDER BY month COLLATE "C"`;
+    return rows.map((r) => r.month);
   }
 
   /**
@@ -194,8 +209,31 @@ export class InvoiceRepository {
     return this.db.billingTenantsToClose(uptoMonth);
   }
 
-  /** Primeiro mês cobrado: `BILLING_START_MONTH` da env ou, sem ela, `billing_config.start_month`. */
+  /**
+   * Primeiro mês cobrado: `BILLING_START_MONTH` da env ou, sem ela, `billing_config.start_month`.
+   * Na primeira leitura com a env definida, avisa (uma vez por processo) se ela é ANTERIOR a
+   * `billing_config.start_month`: meses com histórico de antes do deploy passariam a ser cobrados e
+   * a ter teto (a dica `$(date +%Y-%m)` do README é só para demo). Falha nessa conferência não muda
+   * o valor devolvido.
+   */
   async billingStartMonth(): Promise<string> {
-    return this.env.BILLING_START_MONTH ?? this.db.billingConfigStartMonth();
+    const fromEnv = this.env.BILLING_START_MONTH;
+    if (fromEnv === undefined) return this.db.billingConfigStartMonth();
+    if (!this.envChecked) {
+      this.envChecked = true;
+      try {
+        const configStartMonth = await this.db.billingConfigStartMonth();
+        if (fromEnv < configStartMonth) {
+          this.logger.warn({
+            msg: "BILLING_START_MONTH anterior a billing_config.start_month: meses de antes do deploy serão cobrados e terão teto",
+            envStartMonth: fromEnv,
+            configStartMonth,
+          });
+        }
+      } catch (err) {
+        this.logger.warn({ msg: "Não foi possível conferir BILLING_START_MONTH", err });
+      }
+    }
+    return fromEnv;
   }
 }

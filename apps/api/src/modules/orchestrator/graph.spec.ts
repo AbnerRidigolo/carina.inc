@@ -581,6 +581,19 @@ describe("OrchestratorService (grafo, mock + MemorySaver)", () => {
       expect(s.inbox.executionOf).toHaveBeenCalledWith(APPROVAL);
     });
 
+    it("executeOnce skipped e executed_action ausente (o vencedor desfez a cerca): conflito repetível, nunca skipped; a próxima retomada executa", async () => {
+      const threadId = newThread();
+      await turn(svc, threadId, "compre 100 ações de PETR4");
+      s.db.status = "approved";
+      s.inbox.executeOnce.mockResolvedValueOnce({ status: "skipped" });
+      await expect(asClient(() => svc.resume(threadId, true))).rejects.toThrow(
+        ApprovalConflictError,
+      );
+      const out = await asClient(() => svc.resume(threadId, true));
+      expect(out.execution).toMatchObject({ approvalId: APPROVAL, status: "succeeded" });
+      expect(s.executeCount()).toBe(1);
+    });
+
     it("falha transitória no executeOnce: o thread continua pendente e a retomada repete", async () => {
       const threadId = newThread();
       await turn(svc, threadId, "compre 100 ações de PETR4");

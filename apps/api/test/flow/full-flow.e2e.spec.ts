@@ -134,7 +134,7 @@ describe("fluxo completo: chat → aprovação → execução única, cobrada e 
     // O pedido de compra não aciona especialistas: o plano não tem agentes → `query`.
     expect(body.plan.agents).toEqual([]);
     expect(body.plan.wantsExecution).toBe(true);
-    expect(body.usage).toEqual({ workType: "query", priceBrl: "1.50" });
+    expect(body.usage).toEqual({ workType: "query", priceBrl: "1.50", credits: 1 });
     const approval = ApprovalViewSchema.parse(body.approval);
     expect(approval).toMatchObject({
       clientId: CLIENT,

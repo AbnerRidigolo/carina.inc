@@ -68,6 +68,8 @@ describe("Teto de excedente (E2E)", () => {
     t = await createTestApp({
       imports: [ChatModule, DataIngestionModule],
       redisDb: REDIS_DB,
+      // Cobrança (e teto) já valendo no mês corrente: no banco de teste o início é o mês seguinte.
+      env: { BILLING_START_MONTH: "2020-01" },
       overrides: [{ token: MockResponderRegistry, useValue: mocks }],
     });
     server = t.app.getHttpServer() as Parameters<typeof request>[0];
@@ -95,11 +97,12 @@ describe("Teto de excedente (E2E)", () => {
     const A = await seed();
     await exhaust(A.tenantId);
     const before = await usageCount(A.tenantId);
+    // Antes da requisição: o servidor calcula o Retry-After num instante entre este e a resposta.
+    const now = Date.now();
     const res = await chat(A.keys.chat, "olá");
     expect(res.status).toBe(429);
     expect(res.headers["content-type"]).toMatch(/^application\/problem\+json/);
     expect(ProblemSchema.parse(res.body).type).toMatch(/\/overage_cap_reached$/);
-    const now = Date.now();
     const retryAfter = Number(res.headers["retry-after"]);
     expect(retryAfter).toBeGreaterThan(0);
     expect(retryAfter).toBeLessThanOrEqual(

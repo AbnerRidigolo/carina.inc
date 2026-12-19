@@ -231,6 +231,7 @@ describe("Chat WebSocket", () => {
     const plan = must(s.of("plan")[0]).plan;
     expect(plan.agents).toContain("predictor");
     expect(done.usage.workType).toBe(plan.agents.length > 1 ? "multi_agent_analysis" : "analysis");
+    expect(done.usage.credits).toBe(plan.agents.length > 1 ? 6 : 3);
     const [audit] = await migratorSql<{ channel: string }>(
       `SELECT channel FROM audit_event WHERE id = $1`,
       [done.compliance.auditId],

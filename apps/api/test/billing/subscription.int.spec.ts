@@ -399,6 +399,22 @@ describe("invoice, billing_config e InvoiceRepository (carina_app, sob RLS)", ()
     expect(must(data).credits).toBe(0);
   });
 
+  it("0016: usage_record.credits sem DEFAULT depois do backfill (INSERT sem credits → 23502)", async () => {
+    const [col] = await migratorSql<{ d: string | null; nn: string }>(
+      `SELECT column_default AS d, is_nullable AS nn FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'usage_record' AND column_name = 'credits'`,
+    );
+    expect(col).toEqual({ d: null, nn: "NO" });
+    await expect(
+      migratorSql(
+        `INSERT INTO usage_record (tenant_id, work_type, price_brl, duration_ms)
+         VALUES ($1, 'query', 1.50, 1)`,
+        [tenantA],
+        { tenantId: tenantA },
+      ),
+    ).rejects.toMatchObject({ code: "23502" });
+  });
+
   it("monthLines e monthCredits somam o mês do tenant fixado (linhas por tipo, ordem estável)", async () => {
     const tenant = randomUUID();
     await migratorSql(`INSERT INTO tenant (id, name, plan) VALUES ($1, 'Linhas', 'essencial')`, [
@@ -614,5 +630,78 @@ describe("invoice, billing_config e InvoiceRepository (carina_app, sob RLS)", ()
         await expect(c.query(sql), sql).rejects.toMatchObject({ code: "42501" });
       }
     });
+  });
+});
+
+describe("set_overage_cap (migração 0015, carina_app)", () => {
+  const tenantA = randomUUID();
+  const tenantB = randomUUID();
+
+  const asApp = <T>(fn: (c: pg.Client) => Promise<T>) => withPgClient(appUrl(), fn);
+  const capOf = async (id: string) =>
+    must(
+      (
+        await migratorSql<{ cap: string | null; uncapped: boolean }>(
+          `SELECT overage_cap_brl::text AS cap, overage_uncapped AS uncapped FROM tenant WHERE id = $1`,
+          [id],
+        )
+      )[0],
+    );
+  const setCap = (c: pg.Client, tenantId: string | undefined, cap: string | null) =>
+    inRlsTransaction(c, tenantId === undefined ? {} : { tenantId }, () =>
+      c.query<{ previous_cap: string | null; previous_uncapped: boolean }>(
+        `SELECT previous_cap, previous_uncapped FROM set_overage_cap($1::numeric)`,
+        [cap],
+      ),
+    );
+
+  beforeAll(async () => {
+    await migratorSql(
+      `INSERT INTO tenant (id, name, plan) VALUES ($1, 'Teto A', 'essencial'), ($2, 'Teto B', 'profissional')`,
+      [tenantA, tenantB],
+    );
+  });
+
+  it("muda só o teto do tenant fixado e devolve o anterior", async () => {
+    await asApp(async (c) => {
+      const { rows } = await setCap(c, tenantA, "123.4");
+      expect(rows).toEqual([{ previous_cap: "990.00", previous_uncapped: false }]);
+    });
+    expect(await capOf(tenantA)).toEqual({ cap: "123.40", uncapped: false });
+    expect(await capOf(tenantB)).toEqual({ cap: "2990.00", uncapped: false });
+  });
+
+  it("tenant sem teto (uncapped) passa a ter o teto informado", async () => {
+    await migratorSql(
+      `UPDATE tenant SET overage_cap_brl = NULL, overage_uncapped = true WHERE id = $1`,
+      [tenantB],
+    );
+    await asApp(async (c) => {
+      const { rows } = await setCap(c, tenantB, "0");
+      expect(rows).toEqual([{ previous_cap: null, previous_uncapped: true }]);
+    });
+    expect(await capOf(tenantB)).toEqual({ cap: "0.00", uncapped: false });
+  });
+
+  it("sem tenant fixado (42501), NULL, fora de 0..1.000.000,00 ou com mais de 2 casas (22023): nada muda", async () => {
+    await asApp(async (c) => {
+      await expect(setCap(c, undefined, "10")).rejects.toMatchObject({ code: "42501" });
+      for (const bad of [null, "-0.01", "1000000.01", "1.234"]) {
+        await expect(setCap(c, tenantA, bad), String(bad)).rejects.toMatchObject({
+          code: "22023",
+        });
+      }
+    });
+    expect(await capOf(tenantA)).toEqual({ cap: "123.40", uncapped: false });
+  });
+
+  it("carina_app continua sem UPDATE direto no tenant (RLS só de leitura: 0 linhas)", async () => {
+    await asApp(async (c) => {
+      const res = await inRlsTransaction(c, { tenantId: tenantA }, () =>
+        c.query(`UPDATE tenant SET overage_cap_brl = 1 WHERE id = $1`, [tenantA]),
+      );
+      expect(res.rowCount).toBe(0);
+    });
+    expect(await capOf(tenantA)).toEqual({ cap: "123.40", uncapped: false });
   });
 });

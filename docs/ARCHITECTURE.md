@@ -38,14 +38,15 @@ uma de cada.
 
 ```
 packages/shared   Zod + tipos: ChatRequest/ChatEvent/ChatResponse, ApprovalView, UsageSummary,
-                  AuditEventView, NormalizedPosition/Transaction, StreamEvent, Problem, Money.
+                  SubscriptionPlan/Invoice/InvoicePage/OverageCapPatch, AuditEventView, NormalizedPosition/Transaction, StreamEvent, Problem, Money.
                   Sem dependência de Node; o web importa direto do fonte.
 apps/api/src/core config (Env + models.yaml), context (TenantContext), database (PrismaService,
                   TenantPrismaService), redis (cache, streams, locks), logging (pino), errors
                   (DomainError → RFC 9457), http (body parser, adaptador ws)
 apps/api/src/modules
   tenancy         hash de chaves, ApiKeyGuard, escopos, LiveKeyService, clientes
-  limits          RateLimitGuard (janela deslizante) e QuotaService (cota mensal), em Lua
+  limits          RateLimitGuard (janela deslizante) e QuotaService (cota mensal técnica
+                  opcional, em resoluções), em Lua; a única definição do mês (São Paulo)
   llm             ModelFactory por papel, withFallbacks, limitador por provedor, embeddings, mock
   knowledge       ingestão de documentos (chunks, entidades, relações, embeddings) e busca híbrida
   agents          navigator, insight, predictor, risk, strategist, tax, researcher,
@@ -53,7 +54,9 @@ apps/api/src/modules
   orchestrator    grafo LangGraph, checkpointer Postgres, ResumeWorker
   inbox           risco, solicitações, decisão com trava, executores simulados, execução única,
                   reconciliação
-  billing         preço por tipo de trabalho, fee sobre valor executado, resumo do mês
+  billing         planos e créditos por tipo de trabalho, reserva de créditos e teto de
+                  excedente (Lua), fatura do mês (aberta e fechada, job de fechamento), fee sobre
+                  valor executado e o resumo por resolução (preço de tabela) do /api/usage
   watchtower      flags de compliance e trilha de auditoria append-only (pergunta com PII
                   mascarada e truncada; resposta só como digest)
   chat            POST /chat, ticket do WS, ChatGateway, InboxBroadcast
@@ -111,7 +114,9 @@ runtime: `NOSUPERUSER NOBYPASSRLS`, sem acesso a `api_key`.
 | `usage_record`, `audit_event` | `tenant_id = app.tenant_id`; `carina_app` só tem `SELECT, INSERT` (append-only) |
 | `client`, `approval_request`, `executed_action`, `position`, `transaction`, `import_job`, `import_file`, `portfolio_alert` | tenant igual; se `app.client_id` estiver fixado, o cliente também |
 | `kg_document`, `kg_chunk`, `kg_entity`, `kg_relation`, `kg_mention` | **tenant E cliente obrigatórios**: sem `app.client_id`, nenhuma linha |
-| `tenant` | leitura só do próprio tenant |
+| `tenant` | leitura só do próprio tenant; a única escrita do `carina_app` é `set_overage_cap` (SECURITY DEFINER, só o teto do tenant fixado) |
+| `invoice` | `tenant_id = app.tenant_id`; `carina_app` só tem `SELECT, INSERT` (fatura fechada imutável) |
+| `billing_config` | uma linha (`start_month`), leitura aberta; `carina_app` só tem `SELECT` |
 | `api_key` | sem acesso para `carina_app`; só via `resolve_api_key` / `resolve_api_key_by_id` |
 | schema `langgraph` | tabelas do checkpointer, sem RLS; o `thread_id` é `tenant:cliente:uuid`. O chat só usa threads do cliente do contexto (`assertThreadInContext`). O `ResumeWorker` lê o checkpoint pelos ids do evento, depois de conferir que tenant e cliente do evento batem com o prefixo do thread; a decisão de executar vem da `approval_request`, lida sob RLS no nó `approval` |
 
@@ -267,20 +272,23 @@ flowchart LR
 5. **Notificação**: `approval.executed` vai para `inbox.events`. O `InboxBroadcast` de cada
    processo HTTP faz tail do stream e repassa o evento só aos sockets do mesmo tenant e cliente.
 
-**Cobrança** ([`pricing.ts`](../apps/api/src/modules/billing/pricing.ts)):
+**Tipo de trabalho e preço de tabela** ([`pricing.ts`](../apps/api/src/modules/billing/pricing.ts)).
+O que é faturado são os créditos de cada `usage_record` e a taxa de execução
+([§20](#20-mensalidade-créditos-e-fatura-billing)); o `price_brl` abaixo continua gravado só como
+preço de tabela do `GET /api/usage`:
 
 - o tipo de trabalho do chat vem dos agentes do plano: com `tax` (ou `tax_optimizer`,
   `rebalancer`) → `optimization` R$ 30,00, como no Python; senão nenhum → `query` R$ 1,50; um →
   `analysis` R$ 7,50; dois ou mais → `multi_agent_analysis` R$ 15,00;
 - `execution` custa R$ 75,00 + `round_half_up(valor × EXECUTION_FEE_PCT / 100, 2)`, com taxa
-  padrão de 0,5%;
-- cada lote de ingestão é um `data_ingestion` de R$ 0,05.
+  padrão de 0,5% (a taxa, `fee_brl`, é a parte que entra na fatura);
+- cada lote de ingestão é um `data_ingestion` de R$ 0,05 (0 crédito).
 
 ## 9. Mercado (`market`)
 
 Dois consumidores do mesmo `MarketService`, ambos no processo **api**: as rotas
 `GET /api/market/quotes`, `/history/:symbol` e `/macro` (escopo `market:read`, cobrança
-`data_query` de R$ 0,05 por chamada bem-sucedida, inclusive acerto de cache, sem reserva da cota
+`data_query` (0 crédito; R$ 0,05 de tabela) por chamada bem-sucedida, inclusive acerto de cache, sem reserva da cota
 mensal) e o nó `executor` do grafo, que chama `MarketService.priceFor` para o `place_trade`
 durante o turno de chat. O **worker** só retoma o grafo depois da decisão: a retomada reexecuta o
 nó `approval`, que lê o valor já gravado na aprovação e nunca cota. O módulo de núcleo
@@ -426,6 +434,9 @@ Todas as variáveis estão documentadas em [`.env.example`](../.env.example) e v
   `MARKET_MONITOR_MAX_CALLS_PER_MIN`;
 - `MONITOR_INTERVAL_MS`, `MONITOR_MAX_SYMBOLS_PER_TICK` e `MONITOR_MOVE_THRESHOLD_PCT` (monitor de carteira);
 - `AOP_TICK_MS` (ciclo da agenda dos AOPs; padrão 300 000, mínimo 60 000);
+- `BILLING_START_MONTH` (primeiro mês faturado, `YYYY-MM`; vazio = `billing_config.start_month`)
+  e `INVOICE_TICK_MS` (volta do fechamento das faturas; padrão 600 000, mínimo 60 000)
+  ([§20](#20-mensalidade-créditos-e-fatura-billing));
 - `NOTIFY_MODE` (obrigatória em produção), `NOTIFY_TICK_MS` (padrão 10 000, mínimo 1 000),
   `NOTIFY_ALLOW_PRIVATE_NETWORKS` (recusada em produção), `NOTIFICATIONS_ENCRYPTION_KEY`
   (obrigatória em produção) e `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`,
@@ -522,16 +533,18 @@ determinística, portada de `legacy/python/carina/data_engine/evaluation.py`. S�
 ```text
 GET  /api/eval/cases?category=   → catalog(category)           (pergunta, sem gabarito; grátis)
 POST /api/eval/submit            → evaluate(answers) → quota.reserve(tenant)
-                                    → billing.record(evaluation, clientId nulo)
-                                      (falhou → quota.refund(tenant) e repassa o erro)
+                                    → credits.reserve(2)   (teto → cota devolvida, 429)
+                                    → billing.record(evaluation, clientId nulo) → credits.settle
+                                      (falhou → quota.refund + credits.release e repassa o erro)
                                     → relatório (só contagens) + usage { evaluation, "5.00" }
 ```
 
 - **Escopo e guards.** As duas rotas exigem `eval:run`; passam pelos guards globais na mesma ordem
   das demais rotas (ApiKeyGuard, depois RateLimitGuard). O submit também reserva 1 unidade da cota
-  mensal (`QuotaService`, como o chat), DEPOIS de corrigir: 422 não reserva; cota esgotada → 429
-  com `Retry-After`, sem cobrança; se a cobrança falha, a reserva é devolvida (`refund`, e uma falha
-  do refund só vai para o log, com ids). O catálogo não reserva cota.
+  técnica (`QuotaService`, só se `monthly_quota` > 0) e 2 créditos, DEPOIS de corrigir: 422 não
+  reserva; cota esgotada ou teto de excedente atingido → 429 com `Retry-After`, sem cobrança; se a
+  cobrança falha, as reservas são devolvidas (uma falha do estorno só vai para o log, com ids). O
+  catálogo não reserva nada.
 - **Dataset e gabarito.** [`dataset.ts`](../apps/api/src/modules/evaluation/dataset.ts) fica só na
   API: `packages/shared` tem apenas a visão pública (`EvalCaseView`: id, categoria, dificuldade e
   pergunta), porque ele vai para o bundle da web. O relatório também não leva texto do gabarito:
@@ -543,7 +556,7 @@ POST /api/eval/submit            → evaluate(answers) → quota.reserve(tenant)
   mesmo desempate do `round` do Python. Execução parcial é permitida (1 a 42 respostas, até 20 000
   caracteres cada, id no formato `^[a-z0-9-]{1,64}$`, conferido no objeto cru para recusar
   `__proto__` e não repetir o id no erro); caso inexistente é 422 com até 10 ids e "e mais K".
-- **Cobrança.** `evaluation` a R$ 5,00 por submissão, registrada DEPOIS de corrigir, com
+- **Cobrança.** `evaluation` (2 créditos; R$ 5,00 de tabela) por submissão, registrada DEPOIS de corrigir, com
   `clientId` nulo (o benchmark é do tenant, não de um cliente). 403, 422 e 429 não cobram.
 - **LGPD.** Respostas e gabarito nunca vão para log, erro ou auditoria: o corpo só é lido pelo
   motor, e os erros e logs levam ids e contagens.
@@ -562,14 +575,14 @@ POST /api/builder/strategies/:id/backtest?range=
      → range (HistoryRangeSchema, padrão 1y) → repo.get (404)
      → MarketService.history(symbol, range)   (503 orçamento, 502 provedor)
      → runBacktest(...)                       (422 histórico insuficiente / fechamento ≤ 0)
-     → quota.reserve(tenant)                  (429 sem cobrança)
-     → billing.record(backtest, clientId nulo)
-       (falhou → quota.refund(tenant) e repassa o erro)
+     → quota.reserve(tenant) → credits.reserve(3)   (cota ou teto: 429 sem cobrança)
+     → billing.record(backtest, clientId nulo) → credits.settle
+       (falhou → quota.refund + credits.release e repassa o erro)
      → resultado + usage { backtest, "7.50" }
 ```
 
 - **Escopo e guards.** As quatro rotas exigem `builder:run`, com os guards globais na ordem das
-  demais. Criar, listar e ler não cobram nem reservam cota.
+  demais. Criar, listar e ler não cobram nem reservam cota ou créditos.
 - **Dado.** A tabela `strategy` (migração 0010) fica sob RLS com FORCE por tenant, com CHECKs que
   espelham o schema; o [`StrategyRepository`](../apps/api/src/modules/builder/strategy.repository.ts)
   recebe a `tx` do `TenantPrismaService`. O limite de 100 estratégias por tenant é conferido na
@@ -581,8 +594,8 @@ POST /api/builder/strategies/:id/backtest?range=
   recusado (422), porque dividiria por zero nos retornos. A volatilidade é o desvio-padrão
   populacional dos retornos diários vezes a raiz de 252, com arredondamento a 4 casas.
 - **Ordem da cobrança.** Tudo o que pode falhar por motivo do cliente ou do provedor (estratégia,
-  histórico, motor) roda ANTES da reserva da cota; só o sucesso reserva e cobra `backtest` a
-  R$ 7,50, uma vez, com `clientId` nulo. Antes até do histórico, uma pré-checagem sem I/O recusa
+  histórico, motor) roda ANTES da reserva da cota e dos créditos; só o sucesso reserva e cobra
+  `backtest` (3 créditos; R$ 7,50 de tabela), uma vez, com `clientId` nulo. Antes até do histórico, uma pré-checagem sem I/O recusa
   (422) o `range` que não comporta as barras da estratégia, para não gastar o orçamento do provedor. Os erros do mercado são os mesmos das rotas
   `/api/market/*` (mapeados pelo filtro global de erros de domínio).
 - **LGPD.** Os logs levam só ids, `kind` e contagens (nunca o nome da estratégia).
@@ -639,10 +652,11 @@ aop.run_requested (grupo `aops` de `jobs`) → AopRunner.run com o fireAt do ped
   cheio ganha +1 ms, para nunca ser igual a um horário agendado. O 409 do minuto
   (`manual_run_too_soon`) é do Redis (`SET NX PX` atômico) e só vale depois de o AOP existir e estar
   ligado (desligado → 409 `aop_disabled`); se a publicação falha, o guard é desfeito.
-- **Execução.** O `AopRunner` roda cada cliente em sequência: reserva 1 unidade da cota mensal por
-  cliente (esgotada → `skipped/quota_exceeded` dele e dos seguintes), roda os agentes em paralelo
-  (falha de um vira `{ failed: true }`; todos falham → `failed/agents_failed`, cota devolvida, sem
-  cobrança), e grava numa transação `usage_record` (`classifyWork` dos agentes), `audit_event` no
+- **Execução.** O `AopRunner` roda cada cliente em sequência: reserva 1 unidade da cota técnica
+  e 6 créditos por cliente (cota esgotada ou teto de excedente atingido → `skipped/quota_exceeded`
+  dele e dos seguintes: o teto reusa o código, que o CHECK de `aop_run` limita), roda os agentes em
+  paralelo (falha de um vira `{ failed: true }`; todos falham → `failed/agents_failed`, cota e
+  créditos devolvidos, sem cobrança), e grava numa transação `usage_record` (`classifyWork` dos agentes), `audit_event` no
   Watchtower e o `aop_run`. O Executor nunca é usado.
 - **`client_not_found`.** Cliente que sumiu entre a criação e a execução não gera `aop_run` (o
   `client_id` é FK não nula para `client`): aparece só no log (contagens) e no resumo do worker. Na
@@ -716,3 +730,108 @@ NotificationJob a cada NOTIFY_TICK_MS → lock notify:tick → purgeOld (> 30 di
   num coletor em memória.
 - **Logs.** Só ids, tipos, códigos e o host do webhook; nunca a URL completa, e-mails, segredo ou
   payload.
+
+## 20. Mensalidade, créditos e fatura (`billing`)
+
+Mensalidade com franquia de créditos, excedente até um teto por tenant e fatura mensal calculada
+pelo CARINA. Desenho no [spec](superpowers/specs/2026-12-01-mensalidade-design.md) (as decisões do
+§7 valem como requisito).
+
+```text
+GET   /api/billing/plan                   → SubscriptionService.plan  (chat)
+                                            planTerms(tenant) + effectiveCapBrl (null só se uncapped)
+GET   /api/billing/invoice?month=YYYY-MM  → InvoiceService.get        (chat; padrão: mês corrente)
+         futuro/malformado → 422 · corrente antes de BILLING_START_MONTH → 404
+         corrente → computeInvoice(plano ATUAL, monthLines)  (open, closedAt null)
+         passado  → invoice fechada (closed) ou 404
+GET   /api/billing/invoices?cursor=&limit= → InvoiceService.list      (chat; 1..50, padrão 20)
+PATCH /api/billing/overage-cap { capBrl }  → SubscriptionService.setOverageCap   (admin)
+         schema estrito (0..1000000.00, 2 casas; null/número/chave extra → 422)
+         → tx: set_overage_cap(cap) (FOR UPDATE; devolve o anterior) + audit_event (billing)
+
+ponto de cobrança → QuotaService.reserve (só se monthly_quota > 0)
+  → CreditsService.reserve(pior caso)    EVAL: chave ausente? → SUM(credits) do mês, SET NX
+                                          créditos + reserva > incluídos + floor(teto ÷ preço)?
+                                            → 429 overage_cap_reached + Retry-After (próximo mês)
+  → trabalho → usage_record(credits, fee_brl) → settle(real, mês do created_at)
+  → falhou sem registro → release (estorno integral)
+InvoiceJob a cada INVOICE_TICK_MS → lock billing:invoice-tick → billing_tenants_to_close()
+  → por tenant (RLS): meses de max(início, criação) até o último fechável (1 h após a virada)
+  → InvoiceService.close → INSERT invoice ON CONFLICT (tenant_id, month) DO NOTHING
+```
+
+- **Planos.** [`plans.ts`](../apps/api/src/modules/billing/plans.ts): `essencial` R$ 990,00 / 500
+  créditos / R$ 2,50 por crédito excedente / teto padrão R$ 990,00; `profissional` R$ 2.990,00 /
+  2.000 / R$ 2,00 / R$ 2.990,00; `enterprise` lê `contract_fee_brl`, `contract_credits` e
+  `contract_overage_brl` do tenant (obrigatórios por CHECK; teto padrão = a mensalidade, limitada a
+  R$ 1.000.000,00). O plano é comercial: muda por seed/SQL, não pela API. O seed deixa o `demo` em
+  `profissional`.
+- **Créditos.** [`credits.ts`](../apps/api/src/modules/billing/credits.ts): `query` 1, `analysis` 3,
+  `multi_agent_analysis` 6, `optimization` 6, `evaluation` 2, `backtest` 3, `execution` 20,
+  `data_query` e `data_ingestion` 0. Cada `usage_record` grava `credits` no INSERT (o peso vigente);
+  a fatura soma o gravado, nunca recalcula. A taxa de execução (`fee_brl`) é sempre cobrada e não
+  entra no teto.
+- **Teto (fail-closed).** `overage_cap_brl` de 0 a 1.000.000,00; o trigger da 0014 põe o padrão do
+  plano quando ele vem NULL. Sem teto só com `overage_uncapped = true` (seed/SQL; a API mostra
+  `overageCapBrl: null`); teto NULL sem isso é recusado pelo CHECK e, se aparecer, é erro, nunca
+  "sem teto". Teto 0 bloqueia só o excedente. O `PATCH` (escopo `admin`) grava pela função
+  `set_overage_cap` (migração 0015), a única escrita do `carina_app` em `tenant`: muda só o teto do
+  tenant fixado e desliga `overage_uncapped`; o evento de auditoria (canal `billing`) entra na mesma
+  transação, só com o id da chave e os valores anterior e novo (`sem_teto` quando não havia teto).
+  Mudança de teto ou de plano vale na reserva seguinte (sem cache).
+- **Reserva.** [`credits.service.ts`](../apps/api/src/modules/billing/credits.service.ts): contador
+  `credits:<tenant>:<YYYY-MM>` no Redis (TTL 40 dias); reserva, comparação e soma num único script,
+  então réplicas concorrentes nunca passam do limite. Pior caso por ponto de entrada: chat e AOP por
+  cliente 6, `evaluation` 2, `backtest` 3, execução 20. Depois do registro, `settle` acerta para o
+  real no mês do `created_at` (reserva no dia 31 e registro no dia 1: estorna no mês da reserva e soma
+  no do registro); sem registro, `release` estorna tudo. O contador só decide o bloqueio; a fatura
+  vem sempre do banco.
+- **Execução e AOP.** A execução reserva os 20 créditos logo DEPOIS de reivindicar a cerca
+  `executed_action` (e antes do executor): só quem venceu a cerca toca o contador. Teto atingido →
+  `failed` com `code: overage_cap_reached`, sem rodar o executor nem cobrar (a ordem aprovada não
+  executa semanas depois; o assessor aprova de novo depois de subir o teto). Uma falha transitória
+  da reserva (ex.: Redis fora) desfaz a cerca e relança: a execução é tentada de novo. Uma retomada
+  concorrente que perdeu a cerca e não acha mais `executed_action` (o vencedor acabou de desfazê-la)
+  também relança (`ApprovalConflictError`), em vez de gravar `skipped`: o thread segue esperando e
+  a retomada seguinte (reconciliação) executa. Um thread que já tenha terminado com `skipped` sem
+  execução e a aprovação `approved` vira `needs_review` na retomada seguinte, passada a carência.
+  No AOP, o teto aparece como `skipped/quota_exceeded`.
+- **Fatura.** [`invoice-math.ts`](../apps/api/src/modules/billing/invoice-math.ts): mês civil de São
+  Paulo (`monthKey`/`monthRange`, uma só definição); `creditsUsed = Σ credits`, `overageCredits =
+  max(0, creditsUsed − includedCredits)`, `overageBrl = overageCredits × preço`, `executionFeesBrl =
+  Σ fee_brl`, `totalBrl = mensalidade + overageBrl + executionFeesBrl`, em decimal exato; cada
+  componente é arredondado a 2 casas e o total é a soma deles (o CHECK de `invoice` confere). Linhas
+  por tipo de trabalho (quantidade, créditos, taxas).
+- **Aberta e fechada.** O mês corrente é calculado na hora com o plano atual (`open`). O mês M fecha
+  na primeira volta do `InvoiceJob` depois de 1 h do início de M+1 (carência para registros em voo),
+  com o plano vigente no fechamento (não há histórico de planos: uma troca na primeira hora de M+1,
+  ou um fechamento atrasado, usa o plano novo). Idempotente pelo único `(tenant_id, month)`; tenant
+  sem uso recebe a mensalidade; suspenso também é fechado. `invoice` só tem SELECT e INSERT para o
+  `carina_app`: a fatura fechada não muda com uso tardio nem troca de plano. Até o fechamento, o
+  mês anterior ainda é 404: até 1 h + `INVOICE_TICK_MS` depois da virada (a carência mais a espera
+  pela próxima volta do job; 1 h 10 min com o padrão).
+- **Início.** `BILLING_START_MONTH` (env) ou `billing_config.start_month` (o mês seguinte ao da
+  migração 0014). Nenhuma fatura antes dele nem antes do mês de criação do tenant (mensalidade
+  inteira, sem pró-rata); o mês corrente antes do início é 404 e também não tem teto (o
+  `CreditsService` lê o mesmo início, em cache de 60 s por processo; a reserva ainda soma). Sem
+  isso, o mês da implantação, não faturado, seria bloqueado pelo histórico de antes do deploy (o
+  backfill da 0014). `BILLING_START_MONTH` anterior a `billing_config.start_month` gera um aviso no
+  log na primeira leitura: meses com histórico de antes do deploy passariam a ser cobrados e a ter
+  teto (a dica `$(date +%Y-%m)` do README é só para demo).
+- **Troca de plano (operador).** O plano muda só por SQL. Para o tenant receber o teto padrão do
+  plano novo, zere o teto na mesma instrução (o trigger `tenant_default_cap` preenche):
+  `UPDATE tenant SET plan = 'profissional', overage_cap_brl = NULL WHERE id = '<tenant>';`. Isso
+  SOBRESCREVE um teto que o tenant tenha definido pelo `PATCH /api/billing/overage-cap`; sem o
+  `overage_cap_brl = NULL`, o teto atual é mantido. Num tenant com `overage_uncapped = true` o teto
+  NULL continua "sem teto" (desligue `overage_uncapped` junto para receber o padrão). Vale na reserva
+  seguinte e na fatura aberta; a fatura de um mês já fechado não muda.
+- **Implantação (runbook).** A 0014 faz o backfill de `usage_record.credits` num UPDATE da tabela
+  inteira, que segura `ACCESS EXCLUSIVE` em `usage_record` (o `ALTER TABLE` da mesma migração) até o
+  fim da transação: nesse tempo nenhuma resolução é gravada. Em tabelas grandes, rode a migração numa
+  janela de manutenção. A 0016 tira o `DEFAULT 0` de `credits` (só catálogo, sem reescrever a
+  tabela): todo INSERT precisa gravar os créditos (hoje só `BillingService.record`).
+- **`monthly_quota`.** Deixou de ser limite de cobrança: continua como limite técnico opcional
+  (0 = sem limite, o padrão), contado em resoluções pelo `QuotaService`, nos mesmos pontos. O 429
+  por quantidade só existe se ele for maior que 0.
+- **Limitações.** Sem cobrança efetiva (boleto, Pix, cartão, nota fiscal), sem troca de plano pelo
+  tenant, sem pró-rata, sem tela na web e sem cobrança do monitor por cliente.

@@ -151,6 +151,15 @@ describe("loadEnv", () => {
     }
   });
 
+  it("INVOICE_TICK_MS: padrão 10 min, mínimo 1 min", () => {
+    expect(loadEnv(min).INVOICE_TICK_MS).toBe(600_000);
+    expect(loadEnv({ ...min, INVOICE_TICK_MS: "60000" }).INVOICE_TICK_MS).toBe(60_000);
+    expect(loadEnv({ ...min, INVOICE_TICK_MS: "" }).INVOICE_TICK_MS).toBe(600_000);
+    for (const bad of ["59999", "0", "1.5", "x"]) {
+      expect(() => loadEnv({ ...min, INVOICE_TICK_MS: bad })).toThrow(/INVOICE_TICK_MS/);
+    }
+  });
+
   it("BRAPI_TOKEN definido exige BRAPI_BASE_URL https (o token não vai em claro)", () => {
     for (const url of ["http://brapi.dev/api", "http://localhost:8080/api"]) {
       expect(() => loadEnv({ ...min, BRAPI_TOKEN: "tok", BRAPI_BASE_URL: url })).toThrow(

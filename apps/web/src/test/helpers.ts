@@ -87,7 +87,7 @@ export function doneEvent(overrides: Record<string, unknown> = {}) {
     threadId: "tenant:client:thread-1",
     status: "completed",
     answer: "Resposta final.",
-    usage: { workType: "analysis", priceBrl: "7.50" },
+    usage: { workType: "analysis", priceBrl: "7.50", credits: 3 },
     compliance: { auditId: "audit-1", flags: [] },
     ...overrides,
   };

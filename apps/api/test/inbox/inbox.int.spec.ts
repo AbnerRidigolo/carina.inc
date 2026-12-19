@@ -158,6 +158,8 @@ describe("Inbox (int)", () => {
     t = await createTestApp({
       imports: [InboxModule],
       redisDb: redisDbOf("inbox/inbox.int.spec.ts"),
+      // Cobrança (e teto) já valendo no mês corrente: no banco de teste o início é o mês seguinte.
+      env: { BILLING_START_MONTH: "2020-01" },
       overrides: [
         { token: CLOCK, useValue: () => Date.now() + offset },
         {

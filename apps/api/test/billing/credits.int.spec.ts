@@ -66,7 +66,8 @@ describe("CreditsService (Redis e Postgres reais)", () => {
   beforeAll(async () => {
     prisma = new PrismaService({ DATABASE_URL: appUrl() });
     db = new TenantPrismaService(prisma);
-    repo = new InvoiceRepository(db, { BILLING_START_MONTH: undefined });
+    // Cobrança já começou no mês corrente (no banco de teste, billing_config é o mês seguinte).
+    repo = new InvoiceRepository(db, { BILLING_START_MONTH: monthKey(Date.now()) });
     billing = new BillingService(db, { EXECUTION_FEE_PCT: 0.5 }, () => Date.now());
     redis = newRedis();
   });
@@ -96,6 +97,37 @@ describe("CreditsService (Redis e Postgres reais)", () => {
     expect(ok).toHaveLength(10);
     expect(blocked).toHaveLength(10);
     expect(await redis.get(creditsKey(tenantId, monthKey(Date.now())))).toBe("500");
+  });
+
+  it("antes do mês de início da cobrança um tenant muito acima do teto não é bloqueado; no mês de início e depois, é", async () => {
+    // essencial com teto padrão (990): limite 896. 60 execuções = 1.200 créditos no banco.
+    const tenantId = await newTenant();
+    await recordExecutions(tenantId, 60);
+    const month = monthKey(Date.now());
+    const [y, m] = month.split("-").map(Number) as [number, number];
+    const next = m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, "0")}`;
+    const key = creditsKey(tenantId, month);
+
+    const antes = new CreditsService(
+      newRedis(),
+      () => Date.now(),
+      db,
+      new InvoiceRepository(db, { BILLING_START_MONTH: next }),
+    );
+    await antes.reserve(tenantId, 20);
+    // A semente veio do banco (histórico incluído) e a reserva somou.
+    expect(await redis.get(key)).toBe("1220");
+
+    for (const start of [month, "2020-01"]) {
+      const cobrado = new CreditsService(
+        newRedis(),
+        () => Date.now(),
+        db,
+        new InvoiceRepository(db, { BILLING_START_MONTH: start }),
+      );
+      await expect(cobrado.reserve(tenantId, 20)).rejects.toThrow(OverageCapReachedError);
+    }
+    expect(await redis.get(key)).toBe("1220");
   });
 
   it("chave ausente no meio do mês é semeada com SUM(credits) do banco (o teto não zera)", async () => {

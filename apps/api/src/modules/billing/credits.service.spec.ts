@@ -62,25 +62,32 @@ function fakeRedis() {
   return { store, eval: evalFn };
 }
 
-function setup(opts: { tenant?: TenantRow | null; seed?: number; now?: number } = {}) {
+function setup(
+  opts: { tenant?: TenantRow | null; seed?: number; now?: number; startMonth?: string } = {},
+) {
   const redis = fakeRedis();
   let row = opts.tenant === undefined ? essencial() : opts.tenant;
   const findUnique = vi.fn(() => Promise.resolve(row));
   const tx = { tenant: { findUnique } };
   const db = { tx: vi.fn((fn: (t: unknown) => Promise<unknown>) => fn(tx)) };
   const monthCredits = vi.fn(() => Promise.resolve(opts.seed ?? 0));
+  // Padrão: cobrança já começou (o teto vale no mês do teste).
+  let startMonth = opts.startMonth ?? "2026-01";
+  const billingStartMonth = vi.fn(() => Promise.resolve(startMonth));
   let now = opts.now ?? NOW;
   const service = new CreditsService(
     redis as never,
     () => now,
     db as unknown as TenantPrismaService,
-    { monthCredits } as unknown as InvoiceRepository,
+    { monthCredits, billingStartMonth } as unknown as InvoiceRepository,
   );
   return {
     service,
     redis,
     db,
     monthCredits,
+    billingStartMonth,
+    setStartMonth: (m: string) => (startMonth = m),
     key: (month = MONTH) => creditsKey(TENANT, month),
     setTenant: (r: TenantRow | null) => (row = r),
     setNow: (ms: number) => (now = ms),
@@ -109,6 +116,27 @@ describe("CreditsService.reserve", () => {
     // Exatamente no limite ainda passa.
     await s.service.reserve(TENANT, 5);
     expect(s.redis.store.get(s.key())).toBe(896);
+  });
+
+  it("antes do mês de início da cobrança não há teto (o mês não é faturado), mas a reserva soma", async () => {
+    const s = setup({ startMonth: "2026-04" });
+    s.redis.store.set(s.key(), 100_000);
+    await s.service.reserve(TENANT, 20);
+    expect(s.redis.store.get(s.key())).toBe(100_020);
+    // No mês de início (e depois) o teto vale.
+    s.setStartMonth(MONTH);
+    s.setNow(NOW + 10 * 60_000); // passado o cache do mês de início
+    await expect(s.service.reserve(TENANT, 20)).rejects.toThrow(OverageCapReachedError);
+  });
+
+  it("mês de início da cobrança em cache por processo (TTL curto): não lê a cada reserva", async () => {
+    const s = setup();
+    await s.service.reserve(TENANT, 6);
+    await s.service.reserve(TENANT, 6);
+    expect(s.billingStartMonth).toHaveBeenCalledTimes(1);
+    s.setNow(NOW + 10 * 60_000);
+    await s.service.reserve(TENANT, 6);
+    expect(s.billingStartMonth).toHaveBeenCalledTimes(2);
   });
 
   it("teto 0 bloqueia só o excedente: dentro da franquia segue", async () => {

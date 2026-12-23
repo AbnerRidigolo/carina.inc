@@ -27,12 +27,12 @@ administrativo na imagem da API, que se conecta como `carina_migrator`.
 
 ## Tarefas
 
-- [ ] **1. Administração.** `apps/api/src/admin/admin.ts`: `runAdmin(argv, env): Promise<unknown>` e
+- [x] **1. Administração.** `apps/api/src/admin/admin.ts`: `runAdmin(argv, env): Promise<unknown>` e
       `AdminError`; teste em `apps/api/test/admin/admin.int.spec.ts`.
-- [ ] **2. Compose de produção.** `docker-compose.prod.yml`, `deploy/Caddyfile`,
+- [x] **2. Compose de produção.** `docker-compose.prod.yml`, `deploy/Caddyfile`,
       `producao.env.example`, `deploy/gerar-env.sh`, `nginx.conf`; teste em
       `apps/api/src/core/config/compose-prod.spec.ts`.
-- [ ] **3. Backup e restauração.** `deploy/backup.sh`, `deploy/restaurar.sh`; exercitados contra um
+- [x] **3. Backup e restauração.** `deploy/backup.sh`, `deploy/restaurar.sh`; exercitados contra um
       Postgres real, inclusive com uma cópia corrompida.
-- [ ] **4. CI.** Job `compose-prod`.
-- [ ] **5. Documentação.** `docs/IMPLANTACAO.md`, README, ARCHITECTURE, DECISOES, CLAUDE.md.
+- [x] **4. CI.** Job `compose-prod`.
+- [x] **5. Documentação.** `docs/IMPLANTACAO.md`, README, ARCHITECTURE, DECISOES, CLAUDE.md.

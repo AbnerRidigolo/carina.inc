@@ -599,7 +599,8 @@ O CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) tem dois jobs:
 
 ## Segurança: o que saber antes de expor
 
-Esta é uma demo de portfólio, não um serviço pronto para produção. Pontos a conhecer:
+A implantação está em [IMPLANTACAO.md](IMPLANTACAO.md). O `docker-compose.yml` é só a demo; a produção
+usa o `docker-compose.prod.yml`. Pontos a conhecer:
 
 - **PII vai ao provedor de LLM no modo live.** Os prompts levam a pergunta e trechos da base de
   conhecimento do cliente (posições, transações, instituições) para OpenRouter/Groq, e os textos a
@@ -613,13 +614,20 @@ Esta é uma demo de portfólio, não um serviço pronto para produção. Pontos 
 - **Sem allow-list de `Origin` no WebSocket.** O ticket é a autenticação e é obtido com a chave
   num header, que outro site não consegue ler. Mesmo assim, uma checagem de `Origin` seria defesa
   em profundidade.
-- **Suspensão de tenant sem API administrativa.** `tenant.suspended_at` funciona (REST → 401;
-  sockets abertos fecham no próximo turno ou heartbeat), mas hoje só se altera direto no banco.
+- **Administração por comando, não por HTTP.** Criar tenant e chave, suspender e revogar é o
+  [`admin.ts`](../apps/api/src/admin/admin.ts), que usa a credencial do migrator e só roda no servidor:
+  nenhuma rota exposta na internet atravessa tenants. Suspenso: REST → 401; sockets abertos fecham no
+  próximo turno ou heartbeat. Os comandos não gravam na trilha de auditoria do tenant.
+- **Só o Caddy publica portas na produção**; banco e Redis ficam numa rede sem internet, e a
+  credencial do migrator não chega à API nem ao worker. Fixado por
+  [`compose-prod.spec.ts`](../apps/api/src/core/config/compose-prod.spec.ts).
+- **Backup com sha256 obrigatório.** O `pg_restore` não acusa uma cópia truncada perto do fim; por isso
+  o [`restaurar.sh`](../deploy/restaurar.sh) recusa a que não confere com a soma, e restaura num banco
+  novo antes de trocar os nomes.
 - **Implantação da importação.** (1) O multer recusa o arquivo acima de 10 MB, mas ainda lê e
-  descarta o corpo oversize: ponha um limite de corpo no reverse proxy. O nginx da demo
-  ([`nginx.conf`](../apps/web/nginx.conf)) não define `client_max_body_size`, então vale o padrão
-  dele (1 MB): pelo painel web da demo, arquivos acima de 1 MB recebem 413 do nginx antes de chegar à
-  API. Para a API aceitar até 10 MB atrás dele, defina `client_max_body_size 11m;` em `location /api/`. (2) A migração 0008 foi editada no lugar antes do lançamento: quem
+  descarta o corpo oversize: ponha um limite de corpo no reverse proxy. O
+  [`nginx.conf`](../apps/web/nginx.conf) do web limita `/api/` a 11 MB (arquivo de 10 MB mais o envelope
+  multipart). (2) A migração 0008 foi editada no lugar antes do lançamento: quem
   aplicou uma versão anterior dela nesta branch precisa de um banco novo. (3) Os bytes ficam no banco
   por segundos (até 1 h no pior caso, antes da limpeza), então o backup do Postgres pode conter um
   arquivo em trânsito.
@@ -709,7 +717,7 @@ O que **não** está feito ou tem limite conhecido:
 
 Próximos passos de engenharia, em ordem de prioridade:
 
-1. API administrativa para suspender tenant e revogar chave (hoje, só direto no banco).
+1. Eliminação dos dados de um cliente final (LGPD).
 2. `MAXLEN`/trim dos streams e offset inicial dos consumer groups.
 3. Nomes de consumer estáveis por réplica, ou `XGROUP DELCONSUMER` dos ociosos (hoje cada
    processo cria um nome novo).

@@ -16,6 +16,8 @@ antiga foi removida e está no [histórico do Git](https://github.com/AbnerRidig
 | `worker` | `apps/api/src/main.worker.ts` → `createWorkerContext()` | `SyncWorker` (grupo `sync` em `jobs`), `ResumeWorker` (grupo `resumers` em `jobs`), `ImportWorker` (grupo `imports` em `jobs`), `ReconciliationJob` (timer de 60 s com lock Redis), `ImportCleanupJob` (timer de 5 min com lock Redis) e `MonitorJob` (timer de 10 min, só no pregão, com lock Redis; ver [§15](#15-monitor-de-carteira-monitor)) e `AopJob` (agenda a cada `AOP_TICK_MS` com lock Redis e consumidor do grupo `aops` em `jobs`; ver [§18](#18-procedimentos-agendados-aops)) e `NotificationJob` (envio a cada `NOTIFY_TICK_MS` com lock Redis e consumidor do grupo `notify` em `notifications`; ver [§19](#19-notificações-ao-tenant-notifications)). Força `WORKERS_ENABLED=true` e não abre porta |
 | `migrate` | `prisma migrate deploy` (imagem `migrate`) | Migrações 0001–0009, escritas à mão, como `carina_migrator`. Roda uma vez |
 | `seed` | `node dist/seed/seed.js` | Tenant `demo` (id fixo), duas chaves e três clientes sintéticos já sincronizados. Idempotente |
+| `admin` | `node dist/admin/admin.js` (só no `docker-compose.prod.yml`) | Comandos do operador: criar, suspender e reativar tenants; criar, listar e revogar chaves. Como `carina_migrator`; roda e sai |
+| `caddy` | `deploy/Caddyfile` (só no `docker-compose.prod.yml`) | HTTPS automático na frente do `web`; único serviço com portas publicadas |
 | `web` | nginx (`apps/web/nginx.conf`) | SPA do Vite, proxy de `/api` e `/ws` para `api:3000`, cabeçalhos de segurança e CSP |
 
 O bootstrap fica num lugar só ([`bootstrap.ts`](../apps/api/src/bootstrap.ts)): `main.ts` e os

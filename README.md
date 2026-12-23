@@ -15,6 +15,7 @@ foi removida; ela continua no [histórico do Git](https://github.com/AbnerRidigo
 Redis (limites atômicos, Streams) · LangGraph.js / LangChain.js · Zod compartilhado entre API e web
 · Vitest contra Postgres e Redis reais.
 
+- [Produção](#produção)
 - [Demo local](#demo-local)
 - [Importação de arquivos](#importação-de-arquivos)
 - [Monitor de carteira](#monitor-de-carteira)
@@ -26,6 +27,11 @@ Redis (limites atômicos, Streams) · LangGraph.js / LangChain.js · Zod compart
 - [Como rodar os testes](#como-rodar-os-testes)
 - [Limitações e segurança](#limitações-e-segurança)
 - [Roadmap](#roadmap)
+
+## Produção
+
+Para colocar no ar num servidor, com HTTPS, cadastro de clientes e backup, siga
+[docs/IMPLANTACAO.md](docs/IMPLANTACAO.md).
 
 ## Demo local
 

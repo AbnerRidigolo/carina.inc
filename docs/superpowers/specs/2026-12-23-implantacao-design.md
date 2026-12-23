@@ -33,7 +33,7 @@ As imagens são as mesmas, então a troca continua possível.
    `tenant:suspend`, `tenant:resume`, `key:create`, `key:list`, `key:revoke`. Saída em JSON. A chave em
    texto aparece uma vez, no stdout de `key:create`; o banco guarda só o sha256.
 3. **Backup e restauração** (`deploy/backup.sh`, `deploy/restaurar.sh`). A restauração vai para um
-   banco novo e só então troca os nomes: uma cópia ruim nunca destrói o banco atual.
+   banco novo e só então troca os nomes, e exige o sha256 da cópia: uma cópia ruim nunca destrói o banco atual.
 4. **nginx**: `client_max_body_size 11m` em `/api/`.
 5. **`docs/IMPLANTACAO.md`**.
 6. **CI**: job `compose-prod` com `CARINA_DOMAIN=localhost` (certificado da CA interna do Caddy).

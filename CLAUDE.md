@@ -37,6 +37,8 @@ do produto, não você.)
   `MARKET_MODE`, `NOTIFY_MODE` e `NOTIFICATIONS_ENCRYPTION_KEY` (a chave do `docker-compose.yml` é
   pública, só para a demo).
 - Demo completa: `docker compose up --build` (detalhes no README).
+- Produção: `docker-compose.prod.yml`, `deploy/` e o guia [docs/IMPLANTACAO.md](docs/IMPLANTACAO.md). Uma
+  variável nova no `EnvSchema` entra também no `x-runtime-env` dele (`compose-prod.spec.ts` cobra).
 
 ## Antes de cada commit
 
@@ -52,7 +54,7 @@ TEST_DB_ICU_LOCALE=en-US pnpm --filter @carina/api test:e2e
 
 Integração e E2E rodam nos **dois locales** sempre que a mudança toca banco, SQL, ordenação ou texto.
 O CI (`.github/workflows/ci.yml`) roda `typescript` (lint, typecheck, unit, cobertura com int + e2e,
-build) e `compose-smoke`.
+build), `compose-smoke` (demo) e `compose-prod` (produção).
 
 ## Regras do projeto
 

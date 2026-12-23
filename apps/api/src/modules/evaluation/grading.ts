@@ -1,7 +1,7 @@
 /**
  * Motor de correção determinística do SEAL BR.
  *
- * Port de `legacy/python/carina/data_engine/evaluation.py`: a correção é por presença de fatos
+ * Port de `carina/data_engine/evaluation.py`: a correção é por presença de fatos
  * (substring normalizada), sem LLM-judge, para ser reproduzível e auditável. Cada resposta também
  * passa pelas checagens de compliance do Watchtower.
  */

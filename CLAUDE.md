@@ -14,7 +14,8 @@ do produto, não você.)
 - `apps/web` — React + Vite.
 - `packages/shared` — contratos Zod 4 usados pela API e pela web **via `dist`**: depois de mudar o
   shared, rode `pnpm --filter @carina/shared build` antes de testar a API ou a web.
-- `legacy/python` — versão antiga, só referência de paridade (tem job próprio no CI).
+- A versão antiga em Python foi removida. Comentários e testes que citam "o Python" (`carina/…`) falam
+  dela; o código está no histórico: `git show cb08dcd:legacy/python/<caminho>`.
 - `docs/superpowers/specs` e `docs/superpowers/plans` — design e plano de cada funcionalidade. Novas
   funcionalidades seguem o mesmo caminho: design aprovado → plano → implementação.
 
@@ -51,7 +52,7 @@ TEST_DB_ICU_LOCALE=en-US pnpm --filter @carina/api test:e2e
 
 Integração e E2E rodam nos **dois locales** sempre que a mudança toca banco, SQL, ordenação ou texto.
 O CI (`.github/workflows/ci.yml`) roda `typescript` (lint, typecheck, unit, cobertura com int + e2e,
-build), `compose-smoke` e `legacy-python`.
+build) e `compose-smoke`.
 
 ## Regras do projeto
 

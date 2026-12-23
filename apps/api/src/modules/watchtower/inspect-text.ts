@@ -1,7 +1,7 @@
 /**
  * Checagens de compliance determinísticas sobre o texto de resposta de um agente.
  *
- * Port literal de `legacy/python/carina/b2b/watchtower.py` (mesmas regras, códigos, severidades e
+ * Port literal de `carina/b2b/watchtower.py` (mesmas regras, códigos, severidades e
  * detalhes). As regex ficam idênticas, com as adaptações abaixo para o JS reproduzir a semântica
  * do `re` do Python 3 sobre `str` (Unicode):
  * - flag `u` + `i`: case-insensitive Unicode (`VOCÊ`/`você`, `PROJEÇÃO`/`projeç`);

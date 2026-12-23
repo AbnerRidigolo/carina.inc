@@ -3,36 +3,16 @@
 *.env
 !.env.example
 
-# Python
-__pycache__/
-*.py[cod]
-*.egg-info/
-.eggs/
+# Saídas de build e caches
 build/
 dist/
-.venv/
-venv/
-env/
-
-# Caches / testes
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
 .cache/
-htmlcov/
-.coverage
-
-# Embedding cache local (dev)
-.carina_cache/
 
 # IDE / OS
 .vscode/
 .idea/
 .DS_Store
 Thumbs.db
-
-# Modal
-.modal/
 
 # Worktrees locais do Claude Code
 .claude/worktrees/

@@ -1,1 +1,0 @@
-"""UI Gradio do CARINA."""

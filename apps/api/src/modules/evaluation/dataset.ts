@@ -1,7 +1,7 @@
 /**
  * Dataset curado do SEAL BR: 42 casos com gabarito determinístico.
  *
- * GERADO a partir de `legacy/python/carina/data_engine/eval_dataset.py` (script descartável que
+ * GERADO a partir de `carina/data_engine/eval_dataset.py` (script descartável que
  * importa `DATASET` e despeja o conteúdo sem alterá-lo). Este arquivo fica SÓ na API: o gabarito
  * (`expectedFacts`, `forbidden`, `reference`) nunca vai para `packages/shared` nem sai por rota.
  *

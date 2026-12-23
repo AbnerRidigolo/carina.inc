@@ -1,4 +1,4 @@
-# Arquitetura — CARINA (versão TypeScript, fase 1)
+# Arquitetura — CARINA
 
 Este documento descreve o que está construído em `apps/`, `packages/` e `docker-compose.yml`. A
 visão geral e a demo estão no [README](../README.md). As decisões, os defeitos do Python corrigidos
@@ -6,7 +6,7 @@ e as garantias com os testes que as provam estão em
 [DECISOES-E-GARANTIAS.md](DECISOES-E-GARANTIAS.md). O
 desenho original e as razões das decisões estão no
 [spec da migração](superpowers/specs/2026-11-11-migracao-typescript-design.md). A versão Python
-antiga está em `legacy/python`.
+antiga foi removida e está no [histórico do Git](https://github.com/AbnerRidigolo/carina.inc/tree/cb08dcd/legacy/python); os caminhos `carina/…` citados aqui são dela.
 
 ## 1. Processos e implantação
 
@@ -528,7 +528,7 @@ MonitorJob (worker; na api só com WORKERS_ENABLED) a cada MONITOR_INTERVAL_MS
 ## 16. Benchmark SEAL BR (`evaluation`)
 
 Bateria de 42 perguntas (tributação, CVM, Open Finance, produtos e macro) com correção
-determinística, portada de `legacy/python/carina/data_engine/evaluation.py`. Só roda no processo
+determinística, portada de `carina/data_engine/evaluation.py`. Só roda no processo
 **api**; não há job nem worker. Desenho no [spec](superpowers/specs/2026-11-23-evaluation-design.md).
 
 ```text
@@ -565,7 +565,7 @@ POST /api/eval/submit            → evaluate(answers) → quota.reserve(tenant)
 ## 17. Estratégias e backtest (`builder`)
 
 Estratégias declarativas e um backtest determinístico, portados de
-`legacy/python/carina/builder/`. Só roda no processo **api**; não há job nem worker. Desenho no
+`carina/builder/`. Só roda no processo **api**; não há job nem worker. Desenho no
 [spec](superpowers/specs/2026-11-25-builder-design.md).
 
 ```text
@@ -604,7 +604,7 @@ POST /api/builder/strategies/:id/backtest?range=
 ## 18. Procedimentos agendados (`aops`)
 
 Procedimentos em linguagem natural, compilados em `{ agentes, agenda }` e executados pelo worker.
-Portados de `legacy/python/carina/b2b/aops.py`. Desenho no [spec](superpowers/specs/2026-11-25-aops-design.md).
+Portados de `carina/b2b/aops.py`. Desenho no [spec](superpowers/specs/2026-11-25-aops-design.md).
 
 ```text
 POST  /api/aops              → AopCreateSchema → repo.count ≥ 50? 422 (antes do LLM)

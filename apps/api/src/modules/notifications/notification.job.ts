@@ -15,6 +15,9 @@
  *      aberto aqui, na hora do envio) e o canal manda. `sent` → `sent`; `retry` → `pending` na
  *      próxima espera da escada (1 min, 5 min, 30 min, 2 h) ou `failed` na 5ª tentativa; `fail` →
  *      `failed`. O `complete` leva o `attempts` da reivindicação (fencing).
+ * WhatsApp custa por mensagem: antes de cada envio contam-se as enviadas do destino nas últimas 24 h;
+ * no limite (`WHATSAPP_DAILY_LIMIT`) → `failed/daily_limit`, sem nova tentativa. A contagem não é
+ * serializada com os envios simultâneos: pode passar do limite em até 4 mensagens.
  * Uma exceção do canal conta como `retry/network` (logada só com ids e o tipo do erro); um destino
  * ou tenant que falha é logado e não impede os demais; lock perdido (conferido antes de cada
  * reivindicação e de cada envio) aborta a volta.
@@ -24,8 +27,8 @@
  *
  * Ciclo de vida como o AopJob: timer `unref` e consumidor só com WORKERS_ENABLED !== "false"; `stop`
  * (no `onModuleDestroy`/`beforeApplicationShutdown`) para os dois e espera o que está em andamento.
- * Logs só com ids, tipos, códigos e o host do webhook: nunca URL completa, e-mails, segredo ou
- * payload.
+ * Logs só com ids, tipos, códigos e o host do webhook: nunca URL completa, e-mails, número,
+ * segredo ou payload. `provider_auth` e `template_rejected` saem como erro (quem opera precisa agir).
  */
 import { hostname } from "node:os";
 import type { DeliveryErrorCode } from "@carina/shared";
@@ -73,13 +76,23 @@ export const NOTIFY_CLAIM_PER_TENANT = 20;
 export const NOTIFY_LEASE_MS = 300_000;
 /** Envios simultâneos. */
 export const NOTIFY_CONCURRENCY = 5;
+/** Janela do limite de mensagens de WhatsApp por destino. */
+const WHATSAPP_LIMIT_WINDOW_MS = 24 * 60 * 60 * 1000;
+/** Falhas da configuração da CARINA na Meta (token, template), não do tenant. */
+const OPERATOR_ERRORS: ReadonlySet<DeliveryErrorCode> = new Set([
+  "provider_auth",
+  "template_rejected",
+]);
 /** Teto de entregas por volta (somando os tenants). */
 export const NOTIFY_MAX_PER_TICK = 100;
 /** TTL do lock; o heartbeat do LockService o renova enquanto a volta roda. */
 const LOCK_TTL_MS = 2 * 60_000;
 const RESTART_DELAY_MS = 1000;
 
-export type NotificationJobEnv = Pick<Env, "WORKERS_ENABLED" | "NOTIFY_TICK_MS">;
+export type NotificationJobEnv = Pick<
+  Env,
+  "WORKERS_ENABLED" | "NOTIFY_TICK_MS" | "WHATSAPP_DAILY_LIMIT"
+>;
 
 export interface NotificationTick {
   sent: number;
@@ -145,7 +158,7 @@ export class NotificationJob
     @Inject(NotificationsRepository)
     private readonly repo: Pick<
       NotificationsRepository,
-      "dueTenantIds" | "expireStale" | "claimDue" | "complete" | "purgeOld"
+      "dueTenantIds" | "expireStale" | "claimDue" | "complete" | "purgeOld" | "sentSince"
     >,
     @Inject(NotificationEnqueuer) private readonly enqueuer: Pick<NotificationEnqueuer, "handle">,
     @Inject(NOTIFICATION_CHANNELS) private readonly channels: NotificationChannels,
@@ -315,14 +328,26 @@ export class NotificationJob
       ...(d.kind === "webhook" ? { host: hostOf(d.url) } : {}),
     };
     let result: DeliveryResult;
+    let providerCode: number | undefined;
     if (!d.enabled) {
       result = { status: "failed", lastError: "destination_disabled" };
     } else {
       const target = this.targetOf(d);
-      const sent: SendResult =
-        target === null
-          ? { outcome: "fail", error: "config_missing" }
-          : await this.send(target, d, ids);
+      let sent: SendResult;
+      try {
+        if (target === null) sent = { outcome: "fail", error: "config_missing" };
+        else if (await this.overDailyLimit(d)) sent = { outcome: "fail", error: "daily_limit" };
+        else sent = await this.send(target, d, ids);
+      } catch (err) {
+        // A contagem falhou (banco): nada foi enviado; a entrega volta quando a posse vencer.
+        this.logger.error({
+          msg: "Falha ao conferir o limite diário",
+          ...errorFields(err),
+          ...ids,
+        });
+        return "lost";
+      }
+      providerCode = sent.providerCode;
       result = this.resultOf(d.attempts, sent);
     }
 
@@ -348,8 +373,11 @@ export class NotificationJob
         attempts: d.attempts,
         code: result.lastError,
         ...(result.lastStatusCode === undefined ? {} : { statusCode: result.lastStatusCode }),
+        ...(providerCode === undefined ? {} : { providerCode }),
       };
-      if (result.status === "failed") this.logger.warn({ msg: "Entrega falhou", ...fields });
+      if (result.lastError !== undefined && OPERATOR_ERRORS.has(result.lastError)) {
+        this.logger.error({ msg: "WhatsApp recusou o token ou o template da CARINA", ...fields });
+      } else if (result.status === "failed") this.logger.warn({ msg: "Entrega falhou", ...fields });
       else this.logger.info({ msg: "Entrega será tentada de novo", ...fields });
     }
     return result.status === "sent" ? "sent" : result.status === "pending" ? "retried" : "failed";
@@ -365,8 +393,20 @@ export class NotificationJob
         return null;
       }
     }
+    if (d.kind === "whatsapp") {
+      if (d.phone === null) return null;
+      return { kind: "whatsapp", phone: d.phone, destinationName: d.destinationName };
+    }
     if (d.emails === null || d.emails.length === 0) return null;
     return { kind: "email", emails: d.emails };
+  }
+
+  /** WhatsApp já no limite de mensagens do destino em 24 h corridas; `false` nos outros canais. */
+  private async overDailyLimit(d: ClaimedDelivery): Promise<boolean> {
+    if (d.kind !== "whatsapp") return false;
+    const since = new Date(this.clock() - WHATSAPP_LIMIT_WINDOW_MS);
+    const sent = await this.db.tx((tx) => this.repo.sentSince(tx, d.destinationId, since));
+    return sent >= this.env.WHATSAPP_DAILY_LIMIT;
   }
 
   /**
@@ -378,9 +418,8 @@ export class NotificationJob
     d: ClaimedDelivery,
     ids: Record<string, unknown>,
   ): Promise<SendResult> {
-    const channel = target.kind === "webhook" ? this.channels.webhook : this.channels.email;
     try {
-      return await channel.send(target, d.payload);
+      return await this.channels[target.kind].send(target, d.payload);
     } catch (err) {
       this.logger.error({ msg: "Canal lançou exceção no envio", ...errorFields(err), ...ids });
       return { outcome: "retry", error: "network" };

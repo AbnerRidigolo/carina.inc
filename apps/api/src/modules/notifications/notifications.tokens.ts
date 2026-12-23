@@ -6,7 +6,7 @@ import { type SecretBox, createSecretBox } from "./secret-box.js";
 
 /** Logger das notificações (enfileirador e job), provido por `notifyLoggerProvider`. */
 export const NOTIFY_LOGGER = Symbol("NOTIFY_LOGGER");
-/** Canais de envio (`{ webhook, email }`), por `NOTIFY_MODE`. */
+/** Canais de envio (`{ webhook, email, whatsapp }`), por `NOTIFY_MODE`. */
 export const NOTIFICATION_CHANNELS = Symbol("NOTIFICATION_CHANNELS");
 /** Resolução DNS da criação de webhook (opcional; só os testes a fornecem). */
 export const NOTIFY_DNS_LOOKUP = Symbol("NOTIFY_DNS_LOOKUP");
@@ -28,6 +28,7 @@ export interface NotifyLogger {
 export interface NotificationChannels {
   webhook: NotificationChannel;
   email: NotificationChannel;
+  whatsapp: NotificationChannel;
 }
 
 export const notifyLoggerProvider = {

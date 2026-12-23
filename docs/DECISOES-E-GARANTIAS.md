@@ -82,7 +82,7 @@ implementação mudou em relação a ele:
 - **Researcher sem web.** Responde só com a base de conhecimento do cliente (nem o Python tinha
   busca web). Não grava na base; o `ingest_findings` do Python não foi portado.
 - **Assessor_liaison só redige.** Nada é enviado ao assessor; o `ingest_assessor_knowledge` do
-  Python não foi portado. Os canais (WhatsApp, e-mail) são da fase 3.
+  Python não foi portado. Os canais (WhatsApp, e-mail) vieram na fase 3.
 - **Categorizer só por regras, sem parcelas e sem LLM.** Descrição fora das listas fica sem
   categoria. Não há detecção de parcela (`N/M`): não existe coluna para ela.
 - **Reenvio troca a categoria.** Uma categoria enviada no item nunca é sobrescrita, mas se a mesma
@@ -114,9 +114,9 @@ Desenho no [spec](superpowers/specs/2026-11-21-monitor-carteira-design.md); flux
 
 - **Sem notícias.** O provedor de cotações não tem esse dado.
 - **Sem volume anômalo.** Exigiria média histórica, o que custa cota do provedor.
-- **Canal externo só para o tenant.** Além da API e do WebSocket, o alerta pode ir ao webhook ou ao
-  e-mail do tenant ([Notificações](#notificações-ao-tenant-fase-3-entrega-1)); WhatsApp fica para a
-  entrega 2 e nada vai direto ao cliente final.
+- **Canal externo só para o tenant.** Além da API e do WebSocket, o alerta pode ir ao webhook, ao
+  e-mail ou ao WhatsApp do tenant ([Notificações](#notificações-ao-tenant-fase-3));
+  nada vai direto ao cliente final.
 - **Limite único por instância.** `MONITOR_MOVE_THRESHOLD_PCT` vale para todos os clientes e ativos.
 - **Dado de até 60 s.** As cotações vêm do cache de 60 s, e no plano gratuito da brapi o dado do
   provedor já tem cerca de 30 min de atraso.
@@ -301,7 +301,7 @@ o motivo de cada uma:
 - **Entrega externa só das contagens.** O resultado fica em `aop_run` (e o uso e a auditoria, no
   billing e no Watchtower); o fim de cada disparo pode ir ao webhook ou ao e-mail do tenant como
   `aop.finished`, só com ids e contagens, nunca a descrição nem o que os agentes responderam
-  ([Notificações](#notificações-ao-tenant-fase-3-entrega-1)).
+  ([Notificações](#notificações-ao-tenant-fase-3)).
 - **Sem tela na web.** Os AOPs só existem pela API.
 - **`client_not_found` não vai ao histórico.** `aop_run.client_id` é FK não nula para `client`,
   então um id que não existe (ou sumiu) não gera linha: aparece só no log do worker (contagens) e
@@ -321,12 +321,13 @@ o motivo de cada uma:
 - **Disparo manual de AOP desligado é 409.** O Python permitia rodar um AOP desligado; aqui é 409
   `aop_disabled` (religue antes).
 
-## Notificações ao tenant (fase 3, entrega 1)
+## Notificações ao tenant (fase 3)
 
 Rotas em `/api/notifications` (fluxo e módulos em
 [ARCHITECTURE.md](ARCHITECTURE.md#19-notificações-ao-tenant-notifications); uso, payload e
-verificação da assinatura no [README](../README.md#notificações-webhook-e-e-mail); desenho no
-[spec](superpowers/specs/2026-11-27-notificacoes-design.md)). Decisões e o motivo de cada uma:
+verificação da assinatura no [README](../README.md#notificações-webhook-e-mail-e-whatsapp); desenho no
+[spec](superpowers/specs/2026-11-27-notificacoes-design.md) e, para o WhatsApp, em
+[outro](superpowers/specs/2026-12-23-whatsapp-design.md)). Decisões e o motivo de cada uma:
 
 | Tema | Decisão | Motivo (e alternativa descartada) |
 | --- | --- | --- |
@@ -343,12 +344,20 @@ verificação da assinatura no [README](../README.md#notificações-webhook-e-e-
 | PATCH | Só `enabled`, `events` e `name`; `url`, `emails`, `kind` ou qualquer outra chave → 422 | Como no AOP, quem muda o endereço cria outro destino (e outro segredo); recusar a chave desconhecida evita o cliente achar que mudou |
 | Teste | `POST :id/test` grava direto um `ping` (`data = {}`) só para esse destino, mesmo que ele não o assine; 1 por destino por minuto, conferido com a linha do destino travada → 409 `test_too_soon` com `Retry-After` | Validar um destino sem esperar um evento real; o `ping` nunca passa pelo stream; a trava serializa dois testes simultâneos |
 | Escopo e cobrança | Escopo novo `notifications:manage` (seed só na chave de demo, sem backfill); nada é cobrado | Como `aops:manage`; é a entrega de algo que já foi cobrado |
+| WhatsApp: quem envia | Um número e uma conta da CARINA na Meta para todos os tenants; só templates aprovados, com variáveis nomeadas e texto em um arquivo de código que um teste confere com o README | Conta por tenant pediria a cada escritório verificação e aprovação na Meta; texto livre (o que o Python mandava) só é aceito nas 24 h depois de a pessoa escrever |
+| WhatsApp: destino | Um número por destino, com `optIn: true` obrigatório e a data gravada (`opt_in_at`) | O envio é por número: numa lista, a falha de um reenviaria (e pagaria) a mensagem para quem já recebeu; a Meta exige opt-in |
+| WhatsApp: erros | O `error.code` da Meta vale mais que o status HTTP; token inválido tenta de novo; 2xx é `sent` mesmo com corpo ilegível | A escada dá até 2 h 36 min para trocar o token sem perder avisos; reenviar por dúvida custaria outra mensagem |
+| WhatsApp: custo | `WHATSAPP_DAILY_LIMIT` (padrão 50) por destino em 24 h corridas → `failed/daily_limit`, sem nova tentativa | A Meta cobra por mensagem e nada é repassado ao tenant; a contagem não é serializada com os 5 envios simultâneos, então pode passar em até 4 |
 | `NOTIFY_MODE` | `mock` padrão fora de produção (coletor em memória), obrigatória em produção | Como `LLM_MODE` e `MARKET_MODE`: produção nunca cai em mock sem querer |
 
 ### Limitações das notificações
 
-- **Sem WhatsApp.** Fica para a entrega 2.
-- **URL e e-mails não mudam.** Crie outro destino e remova o antigo.
+- **WhatsApp real não testado.** Os testes usam um receptor local no lugar da Meta. O envio de verdade
+  depende da conta, do token e da aprovação dos templates, e é conferido à mão (passos no README).
+- **WhatsApp sem confirmação de entrega.** `sent` é a Meta ter aceitado; entrega, leitura e respostas
+  não são recebidas. Quem não quer mais receber precisa pedir ao tenant.
+- **`externalId` passa pela Meta.** Tenant que usa CPF como `externalId` não deve ligar o WhatsApp.
+- **URL, e-mails e número não mudam.** Crie outro destino e remova o antigo.
 - **Sem reenvio manual.** Uma entrega `failed` não pode ser reenviada pela API.
 - **Sem tela na web.** Os destinos e o histórico só existem pela API.
 - **Perda possível entre o COMMIT e a publicação.** Se o processo cai depois de gravar o alerta (ou
@@ -530,6 +539,9 @@ Postgres e Redis reais (no CI, `pgvector/pgvector:pg17` e `redis:7-alpine`), con
 | **Notificações: costura real** publicação no stream → grupo `notify` → volta de envio: `monitor.alert` chega ao webhook e `aop.finished` ao e-mail; receptor 500 → `pending` com próxima tentativa em +1 min; 410 → `failed/http_4xx` | [`notifications.e2e.spec.ts`](../apps/api/test/notifications/notifications.e2e.spec.ts) ("monitor.alert e aop.finished publicados chegam ao webhook e ao e-mail", "receptor responde 500 → pending…") |
 | **Notificações: expurgo e chave**: a função do expurgo nunca apaga entrega de 29 dias, nem com corte de agora ou do futuro; `NOTIFY_MODE=live` recusa a chave de dev e a da demo; URL gravada normalizada | [`notifications.int.spec.ts`](../apps/api/test/notifications/notifications.int.spec.ts) ("purgeOld apaga > 30 dias…"); [`env.spec.ts`](../apps/api/src/core/config/env.spec.ts) ("NOTIFY_MODE=live recusa chave pública…"); [`notifications.controller.spec.ts`](../apps/api/src/modules/notifications/notifications.controller.spec.ts) ("grava a URL normalizada…") |
 | **Notificações: listagem de entregas** sem payload, mais novas primeiro, filtro por destino e status, cursor | [`notifications.e2e.spec.ts`](../apps/api/test/notifications/notifications.e2e.spec.ts) ("listagem de entregas: sem payload…") |
+| **WhatsApp: contrato e dado**: sem opt-in ou fora do E.164 → 422 e CHECK no banco; a 0017 aplica sobre destinos já gravados; o número não muda | [`notifications.int.spec.ts`](../apps/api/test/notifications/notifications.int.spec.ts) e [`notifications.e2e.spec.ts`](../apps/api/test/notifications/notifications.e2e.spec.ts) ("whatsapp: …", "a 0017 aplica sobre…") |
+| **WhatsApp: envio**: template, variáveis e cabeçalhos exatos; cada código da Meta no resultado certo; 2xx ilegível não reenvia; textos iguais aos do README | [`whatsapp.channel.spec.ts`](../apps/api/src/modules/notifications/channels/whatsapp.channel.spec.ts), [`whatsapp-templates.spec.ts`](../apps/api/src/modules/notifications/channels/whatsapp-templates.spec.ts) |
+| **WhatsApp: limite e logs**: no limite de 24 h falha sem envio e os outros destinos seguem; erro de token ou template logado com o código da Meta e sem o número | [`delivery.int.spec.ts`](../apps/api/test/notifications/delivery.int.spec.ts) ("whatsapp…") |
 | **Chave de demo tem `notifications:manage`** | [`seed.int.spec.ts`](../apps/api/test/seed/seed.int.spec.ts) ("chave de demo tem notifications:manage") |
 | **Mensalidade: teto sem corrida**: 20 reservas concorrentes em 4 réplicas com folga para 10 → exatamente 10 passam; chave ausente no meio do mês é semeada pelo banco (o teto não zera); mudar plano ou teto vale na reserva seguinte; reserva no último segundo do mês e registro no seguinte acerta no mês do registro | [`credits.int.spec.ts`](../apps/api/test/billing/credits.int.spec.ts) ("20 reservas concorrentes de 6 créditos com folga para 10, em 4 réplicas → exatamente 10 passam", "chave ausente no meio do mês é semeada com SUM(credits) do banco (o teto não zera)", "mudar plano ou teto vale na reserva seguinte", "reserva no último segundo do mês e settle no mês seguinte: estorna lá, soma no mês do registro") |
 | **Mensalidade: bloqueio pelo teto**: chat com o teto atingido → 429 `overage_cap_reached` com `Retry-After`, sem `usage_record`; a reserva é acertada para o real e estornada na falha; ingestão com teto 0 segue 201 | [`credits.e2e.spec.ts`](../apps/api/test/billing/credits.e2e.spec.ts) ("chat com o teto atingido → 429 overage_cap_reached com Retry-After, sem usage_record", "turno concluído acerta a reserva (6) para os créditos reais (query = 1)", "falha do chat estorna a reserva e não cobra", "ingestão de dados com teto 0 e franquia esgotada segue 201 (data_* nunca bloqueia)") |

@@ -48,6 +48,7 @@ const UNKNOWN_ID = "11111111-1111-4111-8111-111111111111";
 const BLOCKED_DETAIL = "O host do webhook não resolve para um endereço público";
 
 interface Received {
+  url: string | undefined;
   headers: IncomingHttpHeaders;
   body: string;
 }
@@ -63,9 +64,30 @@ describe("Notificações E2E", () => {
   let strictServer: Server_;
   let receiver: Server;
   let receiverUrl: string;
+  let receiverBase: string;
   const received: Received[] = [];
 
   beforeAll(async () => {
+    receiver = createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        received.push({
+          url: req.url,
+          headers: req.headers,
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
+        if (req.url?.endsWith("/messages") === true) {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ messages: [{ id: "wamid.e2e" }] }));
+        } else {
+          res.writeHead(204).end();
+        }
+      });
+    });
+    await new Promise<void>((resolve) => receiver.listen(0, "127.0.0.1", resolve));
+    receiverBase = `http://127.0.0.1:${String((receiver.address() as AddressInfo).port)}`;
+    receiverUrl = `${receiverBase}/hook`;
     t = await createTestApp({
       imports: [NotificationsModule],
       redisDb: REDIS_DB,
@@ -74,6 +96,9 @@ describe("Notificações E2E", () => {
         NOTIFY_ALLOW_PRIVATE_NETWORKS: "true",
         // `live` recusa as chaves públicas (dev e demo): uma própria, só deste teste.
         NOTIFICATIONS_ENCRYPTION_KEY: randomBytes(32).toString("base64"),
+        WHATSAPP_TOKEN: "token-de-teste",
+        WHATSAPP_PHONE_NUMBER_ID: "1055",
+        WHATSAPP_BASE_URL: receiverBase,
       },
     });
     strict = await createTestApp({ imports: [NotificationsModule], redisDb: REDIS_DB });
@@ -81,16 +106,6 @@ describe("Notificações E2E", () => {
     strictServer = strict.app.getHttpServer() as Server_;
     A = await t.seedTenant({ name: "Notificações A" });
     B = await t.seedTenant({ name: "Notificações B" });
-    receiver = createServer((req, res) => {
-      const chunks: Buffer[] = [];
-      req.on("data", (c: Buffer) => chunks.push(c));
-      req.on("end", () => {
-        received.push({ headers: req.headers, body: Buffer.concat(chunks).toString("utf8") });
-        res.writeHead(204).end();
-      });
-    });
-    await new Promise<void>((resolve) => receiver.listen(0, "127.0.0.1", resolve));
-    receiverUrl = `http://127.0.0.1:${String((receiver.address() as AddressInfo).port)}/hook`;
   });
   afterAll(async () => {
     await new Promise<void>((resolve) => receiver.close(() => resolve()));
@@ -186,7 +201,7 @@ describe("Notificações E2E", () => {
   });
 
   it("corpo inválido → 422 (kind desconhecido, URL com credencial, e-mails demais)", async () => {
-    await post(BASE, { ...email(), kind: "whatsapp" }, A.keys.notify).expect(422);
+    await post(BASE, { ...email(), kind: "sms" }, A.keys.notify).expect(422);
     await post(BASE, webhook("https://u:p@example.com/x"), A.keys.notify).expect(422);
     await post(
       BASE,
@@ -301,6 +316,60 @@ describe("Notificações E2E", () => {
     const mail = await create(A, email());
     const res = await post(`${BASE}/${mail.id}/rotate-secret`, {}, A.keys.notify).expect(422);
     expect(typeOf(res)).toMatch(/\/validation_error$/);
+  });
+
+  const whatsapp = {
+    kind: "whatsapp",
+    name: "Plantão",
+    phone: "+5511988887777",
+    optIn: true,
+    events: ["monitor.alert"],
+  };
+
+  it("whatsapp: sem opt-in, com número fora do E.164 ou lista de números → 422", async () => {
+    for (const body of [
+      { ...whatsapp, optIn: undefined },
+      { ...whatsapp, optIn: false },
+      { ...whatsapp, phone: "11 98888-7777" },
+      { ...whatsapp, phone: ["+5511988887777"] },
+    ]) {
+      const res = await post(BASE, body, B.keys.notify).expect(422);
+      expect(typeOf(res)).toMatch(/\/validation_error$/);
+    }
+  });
+
+  it("whatsapp: cria sem `secret`, o número não muda, rotate-secret → 422 e o test sai pelo template", async () => {
+    const created = await create(B, whatsapp);
+    expect(created).toMatchObject({ kind: "whatsapp", phone: whatsapp.phone, url: null });
+    expect(created).not.toHaveProperty("secret");
+    await patch(`${BASE}/${created.id}`, { phone: "+5511900000000" }, B.keys.notify).expect(422);
+    await post(`${BASE}/${created.id}/rotate-secret`, {}, B.keys.notify).expect(422);
+
+    received.length = 0;
+    await post(`${BASE}/${created.id}/test`, {}, B.keys.notify).expect(202);
+    await t.app.get(NotificationJob).runOnce({ onlyTenants: [B.tenantId] });
+    expect(received).toHaveLength(1);
+    const got = must(received[0]);
+    expect(got.url).toBe("/1055/messages");
+    expect(got.headers.authorization).toBe("Bearer token-de-teste");
+    expect(JSON.parse(got.body)).toMatchObject({
+      to: whatsapp.phone,
+      type: "template",
+      template: {
+        name: "carina_teste",
+        language: { code: "pt_BR" },
+        components: [
+          {
+            type: "body",
+            parameters: [{ type: "text", parameter_name: "destino", text: "Plantão" }],
+          },
+        ],
+      },
+    });
+    const page = DeliveryPageSchema.parse(
+      (await get(`${DELIVERIES}?destinationId=${created.id}`, B.keys.notify).expect(200)).body,
+    );
+    expect(must(page.items[0])).toMatchObject({ status: "sent", lastStatusCode: 200 });
   });
 
   it("destino de outro tenant (ou id malformado) → 404 em todas as rotas", async () => {
@@ -502,7 +571,11 @@ describe("Notificações E2E", () => {
         overrides: [
           {
             token: NOTIFICATION_CHANNELS,
-            useValue: { webhook: new WebhookChannel({ allowPrivate: true }), email: mail },
+            useValue: {
+              webhook: new WebhookChannel({ allowPrivate: true }),
+              email: mail,
+              whatsapp: mail,
+            },
           },
         ],
       });

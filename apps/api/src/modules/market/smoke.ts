@@ -11,7 +11,7 @@
  * mesma regra do env.ts). Sai com código ≠ 0 se qualquer chamada falhar.
  */
 import { pathToFileURL } from "node:url";
-import { brapiUrlAllowsToken } from "../../core/config/env.js";
+import { urlAllowsToken } from "../../core/config/env.js";
 import { BcbProvider } from "./providers/bcb.provider.js";
 import { BrapiProvider } from "./providers/brapi.provider.js";
 
@@ -39,7 +39,7 @@ export async function smoke(env: NodeJS.ProcessEnv = process.env): Promise<void>
   const now = () => Date.now();
   const baseUrl = nonEmpty(env.BRAPI_BASE_URL) ?? "https://brapi.dev/api";
   const token = nonEmpty(env.BRAPI_TOKEN);
-  if (!brapiUrlAllowsToken(baseUrl, token)) {
+  if (!urlAllowsToken(baseUrl, token)) {
     throw new Error("BRAPI_BASE_URL precisa ser https quando BRAPI_TOKEN está definido");
   }
 

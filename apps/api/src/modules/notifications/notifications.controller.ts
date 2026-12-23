@@ -92,12 +92,12 @@ type ControllerEnv = Pick<Env, "NODE_ENV" | "NOTIFY_ALLOW_PRIVATE_NETWORKS">;
  *   produção). Endereço bloqueado ou erro de DNS → 422 com mensagem fixa. O segredo é gerado aqui,
  *   guardado selado e devolvido só nesta resposta e no `rotate-secret`.
  * - Limite de 10 destinos por tenant (conferido sob lock no repositório) → 422.
- * - PATCH só de `enabled`, `events` e `name`; URL e e-mails não mudam (cria-se outro destino).
+ * - PATCH só de `enabled`, `events` e `name`; URL, e-mails e número não mudam (cria-se outro destino).
  * - `POST :id/test` grava direto uma entrega `ping` (sem passar pelo stream) só para esse destino,
  *   mesmo que ele não assine nada além; 1 por destino por minuto, conferido com a linha do destino
  *   travada → 409 `test_too_soon` com `Retry-After`. O worker envia na próxima volta.
  *
- * Logs só com ids, tipo e host do webhook: nunca URL completa, e-mails, segredo ou payload.
+ * Logs só com ids, tipo e host do webhook: nunca URL completa, e-mails, número, segredo ou payload.
  */
 @Controller("notifications")
 export class NotificationsController {
@@ -125,6 +125,19 @@ export class NotificationsController {
           kind: "email",
           name: body.name,
           emails: body.emails,
+          events: body.events,
+        }),
+      );
+      this.logCreated(tenant, created);
+      return created;
+    }
+
+    if (body.kind === "whatsapp") {
+      const created = await this.db.tx((tx) =>
+        this.repo.createDestination(tx, {
+          kind: "whatsapp",
+          name: body.name,
+          phone: body.phone,
           events: body.events,
         }),
       );

@@ -1,12 +1,13 @@
 /**
  * Notificações (spec §4.3, §4.7): tabelas notification_destination e notification_delivery
- * (migração 0012) sob RLS com FORCE por tenant, CHECKs espelhando o DestinationSchema/DeliverySchema,
+ * (migrações 0012 e 0017) sob RLS com FORCE por tenant, CHECKs espelhando o DestinationSchema/DeliverySchema,
  * a função `notification_due_tenant_ids()` (SECURITY DEFINER) e o NotificationsRepository conectado
  * como carina_app (NOBYPASSRLS). Os dados de preparo são gravados como carina_migrator com o tenant
  * fixado. O banco é compartilhado com os outros arquivos int: cada teste usa tenants próprios, e as
  * asserções sobre `dueTenantIds` olham só os tenants deste arquivo.
  */
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import {
   DeliverySchema,
   DestinationSchema,
@@ -26,7 +27,19 @@ import {
   type NewDestination,
 } from "../../src/modules/notifications/notifications.repository.js";
 import { createSecretBox } from "../../src/modules/notifications/secret-box.js";
-import { appUrl, inRlsTransaction, migratorSql, must, withPgClient } from "../setup/db.js";
+import {
+  appUrl,
+  inRlsTransaction,
+  migratorSql,
+  migratorUrl,
+  must,
+  withPgClient,
+} from "../setup/db.js";
+
+const MIGRATION_0017 = readFileSync(
+  new URL("../../prisma/migrations/0017_whatsapp_destination/migration.sql", import.meta.url),
+  "utf8",
+);
 
 describe("Notificações: tabelas de destinos/entregas e NotificationsRepository (carina_app, sob RLS)", () => {
   const tenantA = randomUUID();
@@ -36,6 +49,7 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
   const tenantSuspenso = randomUUID();
   const tenantSemVencida = randomUUID();
   const tenantVencida = randomUUID();
+  const tenantWhats = randomUUID();
 
   const box = createSecretBox(DEV_NOTIFICATIONS_KEY);
 
@@ -61,6 +75,14 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
     name: "Mesa de operações",
     emails: ["mesa@example.com", "risco@example.com"],
     events: ["action.executed"],
+    ...over,
+  });
+
+  const whatsappInput = (over: Partial<NewDestination> = {}): NewDestination => ({
+    kind: "whatsapp",
+    name: "Plantão",
+    phone: "+5511988887777",
+    events: ["monitor.alert"],
     ...over,
   });
 
@@ -132,7 +154,8 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
       `INSERT INTO tenant (id, name, plan, suspended_at) VALUES
          ($1, 'Notif A', 'essencial', NULL), ($2, 'Notif B', 'essencial', NULL), ($3, 'Notif cheio', 'essencial', NULL),
          ($4, 'Notif corrida', 'essencial', NULL), ($5, 'Notif suspenso', 'essencial', now()),
-         ($6, 'Notif sem vencida', 'essencial', NULL), ($7, 'Notif vencida', 'essencial', NULL)`,
+         ($6, 'Notif sem vencida', 'essencial', NULL), ($7, 'Notif vencida', 'essencial', NULL),
+         ($8, 'Notif WhatsApp', 'essencial', NULL)`,
       [
         tenantA,
         tenantB,
@@ -141,6 +164,7 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
         tenantSuspenso,
         tenantSemVencida,
         tenantVencida,
+        tenantWhats,
       ],
     );
     prisma = new PrismaService({ DATABASE_URL: appUrl() });
@@ -161,6 +185,7 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
       name: "ERP do escritório",
       url: "https://hooks.example.com/carina",
       emails: null,
+      phone: null,
       events: ["monitor.alert", "aop.finished"],
       enabled: true,
     });
@@ -346,6 +371,140 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
     ).resolves.toBeDefined();
   });
 
+  it("whatsapp: grava o número e quando o opt-in foi declarado; nada mais do destino muda", async () => {
+    const created = await create(tenantWhats, whatsappInput());
+    expect(created).toMatchObject({
+      kind: "whatsapp",
+      phone: "+5511988887777",
+      url: null,
+      emails: null,
+    });
+    const [row] = await asOwner<{ recente: boolean }>(
+      tenantWhats,
+      `SELECT opt_in_at BETWEEN now() - interval '1 minute' AND now() AS recente
+         FROM notification_destination WHERE id = $1`,
+      [created.id],
+    );
+    expect(row?.recente).toBe(true);
+    const mail = await create(tenantWhats, emailInput());
+    expect(mail.phone).toBeNull();
+    for (const sql of [
+      "UPDATE notification_destination SET phone = '+5511900000000' WHERE id = $1",
+      "UPDATE notification_destination SET opt_in_at = now() WHERE id = $1",
+    ]) {
+      await expect(asApp(tenantWhats, sql, [created.id]), sql).rejects.toMatchObject({
+        code: "42501",
+      });
+    }
+  });
+
+  it("CHECK recusa whatsapp sem número ou opt-in, número fora do E.164 e número em outro tipo", async () => {
+    const insert = (cols: Record<string, unknown>) => {
+      const v = {
+        kind: "whatsapp",
+        url: null,
+        secret_ciphertext: null,
+        emails: null,
+        phone: "+5511988887777",
+        opt_in_at: "2026-12-23T12:00:00Z",
+        ...cols,
+      };
+      return asApp(
+        tenantWhats,
+        `INSERT INTO notification_destination
+           (tenant_id, kind, name, url, secret_ciphertext, emails, phone, opt_in_at, events)
+         VALUES ($1, $2, 'direto', $3, $4, $5::text[], $6, $7::timestamptz, ARRAY['aop.finished'])`,
+        [tenantWhats, v.kind, v.url, v.secret_ciphertext, v.emails, v.phone, v.opt_in_at],
+      );
+    };
+    const hook = { kind: "webhook", url: "https://x.example.com/h", secret_ciphertext: "v1.a.b.c" };
+    const mail = { kind: "email", emails: ["a@example.com"] };
+    for (const cols of [
+      { phone: null },
+      { opt_in_at: null },
+      { phone: "5511988887777" },
+      { phone: "+0511988887777" },
+      { phone: "+5511988887777\n" },
+      { phone: "+55119888877771234" },
+      { url: "https://x.example.com/h" },
+      { secret_ciphertext: "v1.a.b.c" },
+      { emails: ["a@example.com"] },
+      hook,
+      mail,
+      { ...mail, phone: null },
+      { ...hook, opt_in_at: null },
+    ]) {
+      await expect(insert(cols), JSON.stringify(cols)).rejects.toMatchObject({ code: "23514" });
+    }
+    await expect(insert({})).resolves.toBeDefined();
+    await expect(insert({ ...hook, phone: null, opt_in_at: null })).resolves.toBeDefined();
+  });
+
+  it("sentSince conta só as enviadas do destino depois do instante dado", async () => {
+    const dest = await create(tenantWhats, whatsappInput());
+    const other = await create(tenantWhats, whatsappInput());
+    const put = (id: string, status: string, sentAt: string | null, error: string | null = null) =>
+      asOwner(
+        tenantWhats,
+        `INSERT INTO notification_delivery
+           (tenant_id, destination_id, event_id, event_type, payload, status, sent_at, last_error)
+         VALUES ($1, $2, gen_random_uuid(), 'ping', '{}', $3, $4::timestamptz, $5)`,
+        [tenantWhats, id, status, sentAt, error],
+      );
+    await put(dest.id, "sent", "2026-12-23T12:00:01Z");
+    await put(dest.id, "sent", "2026-12-23T18:00:00Z");
+    await put(dest.id, "sent", "2026-12-23T12:00:00Z");
+    await put(dest.id, "failed", null, "timeout");
+    await put(dest.id, "pending", null);
+    await put(other.id, "sent", "2026-12-23T18:00:00Z");
+    const since = new Date("2026-12-23T12:00:00Z");
+    expect(await inTx(tenantWhats, (tx) => repo.sentSince(tx, dest.id, since))).toBe(2);
+    expect(await inTx(tenantB, (tx) => repo.sentSince(tx, dest.id, since))).toBe(0);
+  });
+
+  it("a 0017 aplica sobre destinos e entregas já gravados, que continuam válidos", async () => {
+    const schema = `mig0017_${randomUUID().replace(/-/g, "")}`;
+    await withPgClient(migratorUrl(), async (c) => {
+      await c.query("BEGIN");
+      try {
+        await c.query(`CREATE SCHEMA ${schema}`);
+        await c.query(`SET LOCAL search_path = ${schema}, public`);
+        // Formato da 0012: as colunas de public sem as da 0017 e os três CHECKs que ela troca.
+        await c.query(`
+          CREATE TABLE notification_destination (LIKE public.notification_destination INCLUDING DEFAULTS);
+          ALTER TABLE notification_destination DROP COLUMN phone, DROP COLUMN opt_in_at,
+            ADD CONSTRAINT notification_destination_kind_check CHECK (kind IN ('webhook', 'email')),
+            ADD CONSTRAINT notification_destination_shape_check
+              CHECK (kind <> 'webhook' OR url IS NOT NULL);
+          CREATE TABLE notification_delivery (LIKE public.notification_delivery INCLUDING DEFAULTS);
+          ALTER TABLE notification_delivery ADD CONSTRAINT notification_delivery_last_error_check
+            CHECK (last_error IN ('timeout', 'expired'));
+          INSERT INTO notification_destination
+              (tenant_id, kind, name, url, secret_ciphertext, emails, events)
+            VALUES (gen_random_uuid(), 'webhook', 'w', 'https://x.example.com', 'v1.a.b.c', NULL,
+                    ARRAY['aop.finished']),
+                   (gen_random_uuid(), 'email', 'e', NULL, NULL, ARRAY['a@example.com'],
+                    ARRAY['aop.finished']);
+          INSERT INTO notification_delivery
+              (tenant_id, destination_id, event_id, event_type, payload, status, last_error)
+            VALUES (gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'ping', '{}', 'failed',
+                    'expired');
+        `);
+        await c.query(MIGRATION_0017);
+        const rows = await c.query(
+          "SELECT kind, phone, opt_in_at FROM notification_destination ORDER BY kind",
+        );
+        expect(rows.rows).toEqual([
+          { kind: "email", phone: null, opt_in_at: null },
+          { kind: "webhook", phone: null, opt_in_at: null },
+        ]);
+        await c.query("UPDATE notification_delivery SET last_error = 'daily_limit'");
+      } finally {
+        await c.query("ROLLBACK");
+      }
+    });
+  });
+
   it("CHECKs de notification_delivery recusam tipo, status, código e payload fora do contrato", async () => {
     const dest = await create(tenantA);
     const insert = (cols: Record<string, unknown>) => {
@@ -399,6 +558,10 @@ describe("Notificações: tabelas de destinos/entregas e NotificationsRepository
       { event_type: "action.executed" },
       { status: "sent", sent_at: "2026-11-27T12:00:00Z", last_status_code: 204 },
       { status: "failed", last_error: "expired" },
+      { status: "failed", last_error: "provider_auth" },
+      { status: "failed", last_error: "template_rejected" },
+      { status: "failed", last_error: "recipient_rejected" },
+      { status: "failed", last_error: "daily_limit" },
       { status: "pending", last_error: "timeout", attempts: 2 },
     ]) {
       await expect(insert(cols), JSON.stringify(cols)).resolves.toBeDefined();

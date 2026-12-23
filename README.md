@@ -19,7 +19,7 @@ Redis (limites atômicos, Streams) · LangGraph.js / LangChain.js · Zod compart
 - [Importação de arquivos](#importação-de-arquivos)
 - [Monitor de carteira](#monitor-de-carteira)
 - [Procedimentos agendados (AOPs)](#procedimentos-agendados-aops)
-- [Notificações (webhook e e-mail)](#notificações-webhook-e-e-mail)
+- [Notificações (webhook, e-mail e WhatsApp)](#notificações-webhook-e-mail-e-whatsapp)
 - [Cobrança: mensalidade, créditos e fatura](#cobrança-mensalidade-créditos-e-fatura)
 - [Arquitetura](#arquitetura)
 - [Garantias provadas por testes](#garantias-provadas-por-testes)
@@ -156,7 +156,7 @@ orçamento próprio de chamadas) e registra um alerta quando a variação do dia
 determinístico, sem LLM e sem cobrança. O alerta é lido em `GET /api/clients/:clientId/alerts`
 (escopo `chat`), chega ao vivo pelo WebSocket (`portfolio_alert`) e aparece no painel "Alertas da
 carteira" da web. O tenant também pode recebê-lo por webhook ou e-mail
-([Notificações](#notificações-webhook-e-e-mail)). Não há notícias nem volume anômalo; detalhes em
+([Notificações](#notificações-webhook-e-mail-e-whatsapp)). Não há notícias nem volume anômalo; detalhes em
 [ARQUITETURA](docs/ARCHITECTURE.md#15-monitor-de-carteira-monitor) e
 [limitações](docs/DECISOES-E-GARANTIAS.md#limitações-do-monitor-de-carteira).
 
@@ -252,7 +252,7 @@ contingência do LLM, com detecção aproximada de dia da semana; detalhes em
 [ARQUITETURA](docs/ARCHITECTURE.md#18-procedimentos-agendados-aops) e
 [decisões](docs/DECISOES-E-GARANTIAS.md#procedimentos-agendados-aops-fase-2-entrega-5).
 
-## Notificações (webhook e e-mail)
+## Notificações (webhook, e-mail e WhatsApp)
 
 O tenant cadastra **destinos** e recebe, de forma assíncrona e com novas tentativas, três tipos de
 evento: `monitor.alert` (alerta do monitor), `aop.finished` (fim de um disparo de AOP, com as
@@ -266,6 +266,8 @@ curl -s -X POST localhost:3000/api/notifications/destinations -H "$APP" -H 'Cont
 # → 201 {"id":"<uuid>","kind":"webhook",...,"enabled":true,"secret":"whsec_..."}   # o segredo aparece SÓ aqui
 curl -s -X POST localhost:3000/api/notifications/destinations -H "$APP" -H 'Content-Type: application/json' \
   -d '{"kind":"email","name":"Equipe","emails":["ops@exemplo.com.br"],"events":["aop.finished"]}'   # 201, sem secret
+curl -s -X POST localhost:3000/api/notifications/destinations -H "$APP" -H 'Content-Type: application/json' \
+  -d '{"kind":"whatsapp","name":"Plantão","phone":"+5511988887777","optIn":true,"events":["monitor.alert"]}'   # 201, sem secret
 curl -s localhost:3000/api/notifications/destinations -H "$APP"            # os do tenant (nunca o segredo)
 curl -s localhost:3000/api/notifications/destinations/<uuid> -H "$APP"     # 404 se não for do tenant
 curl -s -X PATCH localhost:3000/api/notifications/destinations/<uuid> -H "$APP" -H 'Content-Type: application/json' \
@@ -280,12 +282,14 @@ curl -s "localhost:3000/api/notifications/deliveries?destinationId=&status=faile
 
 Até 10 destinos por tenant; `events` de 1 a 3 tipos; webhook com URL `https:` (`http:` só fora de
 produção), sem usuário e senha, e um host que resolva só para endereços públicos (endereço interno
-ou host que não resolve → 422); e-mail com 1 a 5 endereços. URL e e-mails não mudam depois de
-criados (crie outro destino). O teste grava direto uma entrega `ping` para aquele destino, mesmo
+ou host que não resolve → 422); e-mail com 1 a 5 endereços; WhatsApp com um número
+(`+` e só dígitos) e `optIn: true`, a declaração do tenant de que a pessoa aceitou receber (exigência
+da Meta). URL, e-mails e número não mudam depois de criados (crie outro destino). O teste grava direto uma entrega `ping` para aquele destino, mesmo
 que ele não a assine; no máximo 1 por destino por minuto (409 `test_too_soon` com `Retry-After`).
 Nada disso é cobrado.
 
-O corpo é igual nos dois canais (o e-mail o formata em texto puro). Sem `tenantId`, e com o
+O corpo do webhook é este (o e-mail o formata em texto puro; o WhatsApp usa os
+[templates](#whatsapp-configuração-na-meta) abaixo). Sem `tenantId`, e com o
 `externalId` do cliente (nulo em `aop.finished` e `ping`):
 
 ```json
@@ -337,13 +341,43 @@ A entrega roda no worker (`NotificationJob`, a cada `NOTIFY_TICK_MS`): 2xx é `s
 `NOTIFY_MODE` (`mock` padrão fora de produção, que não envia nada; obrigatória em produção),
 `NOTIFICATIONS_ENCRYPTION_KEY` (cifra do segredo; obrigatória em produção, e com `NOTIFY_MODE=live`
 a chave de dev e a pública da demo são recusadas), `SMTP_*` (sem
-`SMTP_HOST`, o e-mail falha com `config_missing`), `NOTIFY_TICK_MS` e
+`SMTP_HOST`, o e-mail falha com `config_missing`), `WHATSAPP_*` (abaixo), `NOTIFY_TICK_MS` e
 `NOTIFY_ALLOW_PRIVATE_NETWORKS` (só dev e testes); todas em [.env.example](.env.example).
-Limitações: sem WhatsApp (entrega 2), sem edição de URL ou e-mails, sem reenvio manual de uma
+Limitações: sem edição de URL, e-mails ou número, sem reenvio manual de uma
 entrega que falhou, sem tela na web, e um evento pode se perder entre o COMMIT do produtor e a
 publicação no stream (a mesma perda possível do WebSocket). Detalhes em
 [ARQUITETURA](docs/ARCHITECTURE.md#19-notificações-ao-tenant-notifications) e
-[decisões](docs/DECISOES-E-GARANTIAS.md#notificações-ao-tenant-fase-3-entrega-1).
+[decisões](docs/DECISOES-E-GARANTIAS.md#notificações-ao-tenant-fase-3).
+
+### WhatsApp: configuração na Meta
+
+Um único número da CARINA envia para todos os tenants, pela WhatsApp Cloud API. Antes de ligar:
+
+1. crie uma conta do WhatsApp Business verificada na Meta, com um número dedicado, e um token
+   permanente com a permissão `whatsapp_business_messaging`;
+2. cadastre os quatro templates, na categoria **Utility**, idioma **pt_BR**, com variáveis
+   **nomeadas** e EXATAMENTE estes textos (o nome começa pelo `WHATSAPP_TEMPLATE_PREFIX`), e espere a
+   aprovação:
+
+   | Template | Evento | Texto |
+   | --- | --- | --- |
+   | `carina_alerta_carteira` | `monitor.alert` | Alerta de {{direcao}} na carteira do cliente {{cliente}}: {{ativo}} variou {{variacao}}% no pregão de {{pregao}}, a R$ {{preco}}. Consulte os detalhes na CARINA. |
+   | `carina_rotina_concluida` | `aop.finished` | A rotina {{rotina}} terminou: {{concluidos}} concluídos, {{falhas}} com falha e {{ignorados}} ignorados. Consulte os detalhes na CARINA. |
+   | `carina_acao_executada` | `action.executed` | A ação {{acao}} foi executada para o cliente {{cliente}}. Consulte os detalhes na CARINA. |
+   | `carina_teste` | `ping` | Teste de notificação da CARINA para o destino {{destino}}. Nenhuma ação é necessária. |
+
+3. defina `WHATSAPP_TOKEN` e `WHATSAPP_PHONE_NUMBER_ID` (o id da Meta, não o telefone; um sem o outro
+   é recusado no boot) com `NOTIFY_MODE=live`, cadastre um destino com o seu número e dispare o
+   `test`. Esse envio real pela Meta **não é coberto pelos testes**, que usam um receptor local.
+
+A Meta cobra por mensagem: cada destino recebe até `WHATSAPP_DAILY_LIMIT` (padrão 50) em 24 h corridas;
+acima disso a entrega falha com `daily_limit`. Erros próprios do canal: `provider_auth` (token; tenta de
+novo), `template_rejected` (template ausente, pausado ou com texto diferente) e `recipient_rejected`
+(número sem WhatsApp ou que recusou). `sent` significa que a Meta **aceitou** a mensagem, não que ela
+chegou.
+
+**Privacidade:** a mensagem leva o `externalId` do cliente e passa pela Meta. Se o seu `externalId` é um
+CPF ou outro dado pessoal, não cadastre esse canal.
 
 ## Cobrança: mensalidade, créditos e fatura
 
@@ -502,7 +536,9 @@ e `redis:7-alpine`), conectados como `carina_app`, que é `NOSUPERUSER NOBYPASSR
   conexão e o redirecionamento não é seguido:
   [`notifications.e2e.spec.ts`](apps/api/test/notifications/notifications.e2e.spec.ts),
   [`delivery.int.spec.ts`](apps/api/test/notifications/delivery.int.spec.ts),
-  [`webhook.channel.spec.ts`](apps/api/src/modules/notifications/channels/webhook.channel.spec.ts).
+  [`webhook.channel.spec.ts`](apps/api/src/modules/notifications/channels/webhook.channel.spec.ts). O
+  WhatsApp exige opt-in, respeita o limite diário e só usa os templates publicados:
+  [`whatsapp.channel.spec.ts`](apps/api/src/modules/notifications/channels/whatsapp.channel.spec.ts).
 - **Mensalidade**: reservas concorrentes no limite do teto nunca passam dele, o contador ausente
   no meio do mês é semeado pelo banco, a fatura fechada não muda com novo uso nem com troca de
   plano, dois fechamentos concorrentes gravam uma fatura só, fatura de outro tenant é 404 e o teto
@@ -594,5 +630,5 @@ está feito (alerta pela API, pelo WebSocket e pelas notificações), e o `evalu
 
 **Fase 3 — integrações e remoção do Python:** notificações externas para o tenant: a entrega 1
 (webhook assinado e e-mail SMTP, para os alertas do monitor, o fim dos AOPs e as ações executadas)
-está feita; o WhatsApp é a entrega 2. Depois, a remoção de `legacy/python` e do job
+e a entrega 2 (WhatsApp por templates da Meta) estão feitas. Falta a remoção de `legacy/python` e do job
 `legacy-python` do CI.

@@ -1,6 +1,6 @@
 /**
  * SQL das notificações (spec §4.3, §4.7, tabelas `notification_destination` e
- * `notification_delivery` da migração 0012). Tudo sob RLS por tenant: cada método (menos
+ * `notification_delivery` das migrações 0012 e 0017). Tudo sob RLS por tenant: cada método (menos
  * `dueTenantIds`) recebe a `tx` aberta por `TenantPrismaService.tx` com o tenant fixado (o
  * repositório não guarda estado nem abre transação).
  *
@@ -54,6 +54,8 @@ export interface NewDestination {
   secretSealed?: string;
   /** só email */
   emails?: string[];
+  /** só whatsapp: E.164, com o opt-in declarado pelo tenant (o banco grava quando) */
+  phone?: string;
   events: NotificationKind[];
 }
 
@@ -68,6 +70,8 @@ export interface NewDelivery {
 /** Entrega reivindicada pelo job, com o necessário do destino para enviar. */
 export interface ClaimedDelivery {
   id: string;
+  destinationId: string;
+  destinationName: string;
   eventId: string;
   eventType: NotificationDeliveryType;
   payload: NotificationPayload;
@@ -78,6 +82,7 @@ export interface ClaimedDelivery {
   url: string | null;
   secretSealed: string | null;
   emails: string[] | null;
+  phone: string | null;
   enabled: boolean;
 }
 
@@ -106,6 +111,7 @@ interface DestinationRow {
   name: string;
   url: string | null;
   emails: string[] | null;
+  phone: string | null;
   events: NotificationKind[];
   enabled: boolean;
   created_at: Date;
@@ -128,6 +134,8 @@ interface DeliveryRow {
 
 interface ClaimedRow {
   id: string;
+  destination_id: string;
+  destination_name: string;
   event_id: string;
   event_type: NotificationDeliveryType;
   payload: NotificationPayload;
@@ -137,11 +145,12 @@ interface ClaimedRow {
   url: string | null;
   secret_ciphertext: string | null;
   emails: string[] | null;
+  phone: string | null;
   enabled: boolean;
 }
 
 const DESTINATION_COLUMNS = Prisma.sql`
-  id::text, kind, name, url, emails, events, enabled, created_at`;
+  id::text, kind, name, url, emails, phone, events, enabled, created_at`;
 
 const DELIVERY_COLUMNS = Prisma.sql`
   id::text, destination_id::text, event_id::text, event_type, status, attempts, last_error,
@@ -157,6 +166,7 @@ function toDestination(row: DestinationRow): Destination {
     name: row.name,
     url: row.url,
     emails: row.emails,
+    phone: row.phone,
     events: row.events,
     enabled: row.enabled,
     createdAt: row.created_at.toISOString(),
@@ -181,6 +191,8 @@ function toDelivery(row: DeliveryRow): Delivery {
 function toClaimed(row: ClaimedRow): ClaimedDelivery {
   return {
     id: row.id,
+    destinationId: row.destination_id,
+    destinationName: row.destination_name,
     eventId: row.event_id,
     eventType: row.event_type,
     payload: row.payload,
@@ -190,6 +202,7 @@ function toClaimed(row: ClaimedRow): ClaimedDelivery {
     url: row.url,
     secretSealed: row.secret_ciphertext,
     emails: row.emails,
+    phone: row.phone,
     enabled: row.enabled,
   };
 }
@@ -205,7 +218,7 @@ export class NotificationsRepository {
 
   /**
    * Grava o destino (ligado) no tenant fixado. Os CHECKs do banco são a última barreira do formato
-   * (webhook com url e segredo, email com endereços).
+   * (webhook com url e segredo, email com endereços, whatsapp com número e opt-in).
    *
    * @throws ValidationError (422) se o tenant já tem `DESTINATION_MAX_PER_TENANT` destinos.
    */
@@ -228,9 +241,11 @@ export class NotificationsRepository {
     const emails = input.emails === undefined ? null : [...input.emails];
     const rows = await tx.$queryRaw<DestinationRow[]>`
       INSERT INTO notification_destination
-        (tenant_id, kind, name, url, secret_ciphertext, emails, events)
+        (tenant_id, kind, name, url, secret_ciphertext, emails, phone, opt_in_at, events)
       VALUES (${tenantId}::uuid, ${input.kind}, ${input.name}, ${input.url ?? null},
-              ${input.secretSealed ?? null}, ${emails}::text[], ${[...input.events]}::text[])
+              ${input.secretSealed ?? null}, ${emails}::text[], ${input.phone ?? null},
+              CASE WHEN ${input.kind}::text = 'whatsapp' THEN now() END,
+              ${[...input.events]}::text[])
       RETURNING ${DESTINATION_COLUMNS}`;
     const inserted = rows[0];
     if (inserted === undefined)
@@ -269,7 +284,7 @@ export class NotificationsRepository {
     return row === undefined ? null : toDestination(row);
   }
 
-  /** Segredo SELADO do webhook; `null` como em `getDestination`, ou se o destino é de e-mail. */
+  /** Segredo SELADO do webhook; `null` como em `getDestination`, ou se o destino não é webhook. */
   async getDestinationSecret(tx: Tx, id: string): Promise<string | null> {
     if (!UUID_RE.test(id)) return null;
     const rows = await tx.$queryRaw<{ secret_ciphertext: string | null }[]>`
@@ -278,7 +293,7 @@ export class NotificationsRepository {
   }
 
   /**
-   * Muda `enabled`, `events` e/ou `name` (os campos ausentes ficam); URL e e-mails não mudam.
+   * Muda `enabled`, `events` e/ou `name` (os campos ausentes ficam); URL, e-mails e número não mudam.
    * Devolve o destino atualizado, ou `null` como em `getDestination`.
    */
   async patchDestination(tx: Tx, id: string, patch: DestinationPatch): Promise<Destination | null> {
@@ -369,8 +384,8 @@ export class NotificationsRepository {
              next_attempt_at = ${at}::timestamptz + make_interval(secs => ${leaseMs / 1000})
         FROM due, notification_destination n
        WHERE d.id = due.id AND n.tenant_id = d.tenant_id AND n.id = d.destination_id
-      RETURNING d.id::text, d.event_id::text, d.event_type, d.payload, d.attempts, d.created_at,
-                n.kind, n.url, n.secret_ciphertext, n.emails, n.enabled`;
+      RETURNING d.id::text, d.destination_id::text, n.name AS destination_name, d.event_id::text, d.event_type, d.payload, d.attempts, d.created_at,
+                n.kind, n.url, n.secret_ciphertext, n.emails, n.phone, n.enabled`;
     return rows.map(toClaimed);
   }
 
@@ -394,6 +409,15 @@ export class NotificationsRepository {
              sent_at = CASE WHEN ${result.status}::text = 'sent' THEN now() END
        WHERE id = ${id}::uuid AND status = 'pending' AND attempts = ${attempts}::int`;
     return n > 0;
+  }
+
+  /** Entregas `sent` do destino depois de `since` (limite diário do WhatsApp). */
+  async sentSince(tx: Tx, destinationId: string, since: Date): Promise<number> {
+    const rows = await tx.$queryRaw<{ n: number }[]>`
+      SELECT count(*)::int AS n FROM notification_delivery
+       WHERE destination_id = ${destinationId}::uuid AND status = 'sent'
+         AND sent_at > ${since.toISOString()}::timestamptz`;
+    return rows[0]?.n ?? 0;
   }
 
   /** `pending` criada há mais de 24 h (em `now`) → `failed/expired`. Devolve quantas. */

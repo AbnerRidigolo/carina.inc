@@ -1,12 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import {
-  brapiUrlAllowsToken,
-  DEMO_NOTIFICATIONS_KEY,
-  DEV_NOTIFICATIONS_KEY,
-  loadEnv,
-} from "./env.js";
+import { urlAllowsToken, DEMO_NOTIFICATIONS_KEY, DEV_NOTIFICATIONS_KEY, loadEnv } from "./env.js";
 
 const min = {
   NODE_ENV: "test",
@@ -171,8 +166,8 @@ describe("loadEnv", () => {
     expect(
       loadEnv({ ...min, BRAPI_TOKEN: "tok", BRAPI_BASE_URL: "https://brapi.dev/api" }).BRAPI_TOKEN,
     ).toBe("tok");
-    expect(brapiUrlAllowsToken("não é url", "tok")).toBe(false);
-    expect(brapiUrlAllowsToken("não é url", undefined)).toBe(true);
+    expect(urlAllowsToken("não é url", "tok")).toBe(false);
+    expect(urlAllowsToken("não é url", undefined)).toBe(true);
     // Token vazio conta como ausente.
     expect(
       loadEnv({ ...min, BRAPI_TOKEN: "", BRAPI_BASE_URL: "http://x.test/api" }).BRAPI_TOKEN,
@@ -350,6 +345,61 @@ describe("loadEnv", () => {
         SMTP_PASSWORD: "p",
       });
       expect(env).toMatchObject({ SMTP_PORT: 465, SMTP_SECURE: true, SMTP_USER: "u" });
+    });
+  });
+
+  describe("WhatsApp", () => {
+    const wa = { WHATSAPP_TOKEN: "tok", WHATSAPP_PHONE_NUMBER_ID: "123456" };
+
+    it("padrões: sem credencial, Graph API v25.0, prefixo carina_, 50 por dia; vazio conta como ausente", () => {
+      const vazias = Object.fromEntries(
+        [
+          "WHATSAPP_TOKEN",
+          "WHATSAPP_PHONE_NUMBER_ID",
+          "WHATSAPP_BASE_URL",
+          "WHATSAPP_TEMPLATE_PREFIX",
+          "WHATSAPP_DAILY_LIMIT",
+        ].map((k) => [k, ""]),
+      );
+      for (const env of [loadEnv(min), loadEnv({ ...min, ...vazias })]) {
+        expect(env.WHATSAPP_TOKEN).toBeUndefined();
+        expect(env.WHATSAPP_PHONE_NUMBER_ID).toBeUndefined();
+        expect(env.WHATSAPP_BASE_URL).toBe("https://graph.facebook.com/v25.0");
+        expect(env.WHATSAPP_TEMPLATE_PREFIX).toBe("carina_");
+        expect(env.WHATSAPP_DAILY_LIMIT).toBe(50);
+      }
+    });
+
+    it("token e id do número só valem juntos", () => {
+      expect(() => loadEnv({ ...min, WHATSAPP_TOKEN: "tok" })).toThrow(/WHATSAPP_PHONE_NUMBER_ID/);
+      expect(() => loadEnv({ ...min, WHATSAPP_PHONE_NUMBER_ID: "1" })).toThrow(/WHATSAPP_TOKEN/);
+      expect(loadEnv({ ...min, ...wa })).toMatchObject(wa);
+    });
+
+    it("em produção, com token, a URL precisa ser https", () => {
+      const prod = { ...min, ...PROD_NOTIFY, NODE_ENV: "production", MARKET_MODE: "mock" };
+      const http = { ...wa, WHATSAPP_BASE_URL: "http://proxy.local/v25.0" };
+      expect(() => loadEnv({ ...prod, ...http })).toThrow(/WHATSAPP_BASE_URL/);
+      expect(loadEnv({ ...min, ...http }).WHATSAPP_BASE_URL).toBe("http://proxy.local/v25.0");
+    });
+
+    it("URL inválida em produção → erro de configuração com o nome da variável", () => {
+      const prod = { ...min, ...PROD_NOTIFY, NODE_ENV: "production", MARKET_MODE: "mock", ...wa };
+      for (const bad of ["graph.facebook.com", "ftp://x.com"]) {
+        expect(() => loadEnv({ ...prod, WHATSAPP_BASE_URL: bad })).toThrow(
+          /Configuração de ambiente inválida.*WHATSAPP_BASE_URL/,
+        );
+      }
+    });
+
+    it("recusa id não numérico, prefixo e limite fora do formato", () => {
+      expect(() => loadEnv({ ...min, ...wa, WHATSAPP_PHONE_NUMBER_ID: "../x" })).toThrow();
+      expect(() => loadEnv({ ...min, WHATSAPP_TEMPLATE_PREFIX: "Carina-" })).toThrow();
+      for (const bad of ["0", "1001", "1.5", "x"]) {
+        expect(() => loadEnv({ ...min, WHATSAPP_DAILY_LIMIT: bad })).toThrow(
+          /WHATSAPP_DAILY_LIMIT/,
+        );
+      }
     });
   });
 

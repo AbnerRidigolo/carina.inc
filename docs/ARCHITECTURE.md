@@ -440,7 +440,8 @@ Todas as variáveis estão documentadas em [`.env.example`](../.env.example) e v
 - `NOTIFY_MODE` (obrigatória em produção), `NOTIFY_TICK_MS` (padrão 10 000, mínimo 1 000),
   `NOTIFY_ALLOW_PRIVATE_NETWORKS` (recusada em produção), `NOTIFICATIONS_ENCRYPTION_KEY`
   (obrigatória em produção) e `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`,
-  `SMTP_PASSWORD`, `SMTP_FROM` (notificações, [§19](#19-notificações-ao-tenant-notifications));
+  `SMTP_PASSWORD`, `SMTP_FROM`, `WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_BASE_URL`,
+  `WHATSAPP_TEMPLATE_PREFIX`, `WHATSAPP_DAILY_LIMIT` (notificações, [§19](#19-notificações-ao-tenant-notifications));
 - `WORKERS_ENABLED`, `WEB_ORIGIN`, `EXECUTION_FEE_PCT` e `APPROVAL_TTL_HOURS` (o rpm vem do
   tenant);
 - `WS_MAX_CONNECTION_MS` e `API_KEY_REVALIDATE_TTL_MS`.
@@ -667,9 +668,10 @@ aop.run_requested (grupo `aops` de `jobs`) → AopRunner.run com o fireAt do ped
 
 ## 19. Notificações ao tenant (`notifications`)
 
-Webhook assinado e e-mail para o **tenant** (nunca para o cliente final), com os eventos
-`monitor.alert`, `aop.finished` e `action.executed`. Entrega 1 da fase 3 (o WhatsApp é a entrega 2).
-Desenho no [spec](superpowers/specs/2026-11-27-notificacoes-design.md).
+Webhook assinado, e-mail e WhatsApp para o **tenant** (nunca para o cliente final), com os eventos
+`monitor.alert`, `aop.finished` e `action.executed`.
+Desenho no [spec](superpowers/specs/2026-11-27-notificacoes-design.md) e, para o WhatsApp, neste
+[outro](superpowers/specs/2026-12-23-whatsapp-design.md).
 
 ```text
 POST   /api/notifications/destinations          → DestinationCreateSchema
@@ -678,11 +680,12 @@ POST   /api/notifications/destinations          → DestinationCreateSchema
                   → generateWebhookSecret → seal (AES-256-GCM) → repo.createDestination
                   (lock consultivo, limite 10 → 422)                 (201 + secret, única vez)
          email:   repo.createDestination                             (201, sem secret)
+         whatsapp: optIn: true obrigatório → repo.createDestination (opt_in_at = now())  (idem)
 GET    /api/notifications/destinations[/:id]    → repo.list / repo.get    (404 entre tenants)
 PATCH  /api/notifications/destinations/:id      → schema estrito { enabled?, events?, name? }
-                                                  (url, emails, kind ou chave extra → 422)
+                                                  (url, emails, phone, kind ou chave extra → 422)
 DELETE /api/notifications/destinations/:id      → 204 (entregas vão junto, cascade)
-POST   /api/notifications/destinations/:id/rotate-secret → só webhook (email → 422), 200 { secret }
+POST   /api/notifications/destinations/:id/rotate-secret → só webhook (outro → 422), 200 { secret }
 POST   /api/notifications/destinations/:id/test → lockDestination (FOR UPDATE) → lastTestAt < 60 s?
                                                   409 test_too_soon + Retry-After
                                                   → enqueue(ping, data = {}) direto, sem stream (202)
@@ -696,6 +699,7 @@ NotificationJob a cada NOTIFY_TICK_MS → lock notify:tick → purgeOld (> 30 di
   → notification_due_tenant_ids() em ordem sorteada → por tenant: expireStale (> 24 h)
     → claimDue (parte justa: ceil(100 / N), no máximo 20; posse 5 min; COMMIT)
   → um pool de 5 envios para todas as reivindicadas, tenants intercalados (teto 100 por volta)
+    (whatsapp: sentSince(24 h) >= WHATSAPP_DAILY_LIMIT → failed/daily_limit, sem envio)
   → complete (fencing por attempts)
 ```
 
@@ -704,12 +708,12 @@ NotificationJob a cada NOTIFY_TICK_MS → lock notify:tick → purgeOld (> 30 di
   [`NotificationsModule`](../apps/api/src/modules/notifications/notifications.module.ts) traz o
   controller e importa o `NotificationsCoreModule` (repositório, canais, cifra, enfileirador e job),
   que o `WorkerModule` importa sozinho. Nada é cobrado.
-- **Dado.** `notification_destination` e `notification_delivery` (migração 0012) sob RLS com FORCE
+- **Dado.** `notification_destination` e `notification_delivery` (migrações 0012 e 0017) sob RLS com FORCE
   por tenant e CHECKs que espelham o contrato; único `(destination_id, event_id)` (a reentrega do
   stream não duplica); `notification_due_tenant_ids()` e `notification_purge_old()` são as únicas
   entradas sem tenant fixado (SECURITY DEFINER). Desde a migração 0013, o expurgo nunca apaga
   entrega de 30 dias ou menos, qualquer que seja o corte pedido pela aplicação.
-- **Payload.** `{ eventId, type, occurredAt, clientExternalId, data }`, igual nos dois canais, sem
+- **Payload.** `{ eventId, type, occurredAt, clientExternalId, data }`, igual no webhook e no e-mail, sem
   `tenantId`; `data` é copiado do evento (`action.executed` leva só o nome da ação).
 - **Webhook.** `POST` JSON com `X-Carina-Event-Id`, `X-Carina-Timestamp` e
   `X-Carina-Signature: v1=<hex HMAC-SHA256(segredo, "<ts>.<corpo>")>`. A cada envio o host é
@@ -722,14 +726,20 @@ NotificationJob a cada NOTIFY_TICK_MS → lock notify:tick → purgeOld (> 30 di
   andamento pode sair com o segredo antigo).
 - **E-mail.** `nodemailer`, texto puro em português, um modelo por tipo, todos os endereços em `To`;
   sem `SMTP_HOST` → `failed/config_missing`; STARTTLS exigido quando há usuário.
+- **WhatsApp.** Cloud API da Meta, um número da CARINA para todos os tenants, só mensagens de template
+  (os quatro corpos estão em `whatsapp-templates.ts`, com as variáveis nomeadas). Valores com espaços
+  colapsados e até 128 caracteres; timeout de 10 s, sem redirecionamento, 64 KB lidos. O `error.code`
+  da resposta decide: limites → tenta de novo; token (`provider_auth`) → tenta de novo e loga erro;
+  template (`template_rejected`) → falha e loga erro; destinatário (`recipient_rejected`) → falha. 2xx
+  é sempre `sent`, mesmo com corpo ilegível. Sem token → `failed/config_missing`.
 - **Tentativas.** 2xx → `sent`; retentável (timeout, rede, 5xx, 408, 429, SMTP 4xx) → nova tentativa
   em 1 min, 5 min, 30 min e 2 h, `failed` na 5ª; definitivo (outro 4xx, 3xx, `blocked_address`,
   `config_missing`, SMTP 5xx) → `failed`. Destino desligado depois de enfileirar →
   `failed/destination_disabled`; `pending` com mais de 24 h → `failed/expired`.
 - **`NOTIFY_MODE=mock`** (padrão fora de produção): os canais não abrem conexão e registram o envio
   num coletor em memória.
-- **Logs.** Só ids, tipos, códigos e o host do webhook; nunca a URL completa, e-mails, segredo ou
-  payload.
+- **Logs.** Só ids, tipos, códigos e o host do webhook; nunca a URL completa, e-mails, número, segredo ou
+  payload. No WhatsApp, também o código de erro da Meta.
 
 ## 20. Mensalidade, créditos e fatura (`billing`)
 

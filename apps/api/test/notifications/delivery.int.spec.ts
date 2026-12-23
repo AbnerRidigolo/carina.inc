@@ -97,6 +97,13 @@ describe("Notificações: enfileiramento pelo stream e envio no worker", () => {
     emails: EMAILS,
     events,
   });
+  const PHONE = "+5511988887777";
+  const whatsapp = (events: NotificationKind[] = ["monitor.alert"]): NewDestination => ({
+    kind: "whatsapp",
+    name: "Plantão",
+    phone: PHONE,
+    events,
+  });
   const destination = (tenantId: string, input: NewDestination) =>
     inTx<{ id: string }>(tenantId, (tx) => repo.createDestination(tx, input));
 
@@ -133,12 +140,19 @@ describe("Notificações: enfileiramento pelo stream e envio no worker", () => {
     opts: {
       webhook?: NotificationChannel;
       email?: NotificationChannel;
+      whatsapp?: NotificationChannel;
+      dailyLimit?: number;
+      sentSince?: NotificationsRepository["sentSince"];
       /** ordem fixa dos tenants vencidos (padrão: a do banco) */
       dueTenantIds?: () => Promise<string[]>;
     } = {},
   ) {
     const mock = new MockChannel();
-    const channels = { webhook: opts.webhook ?? mock, email: opts.email ?? mock };
+    const channels = {
+      webhook: opts.webhook ?? mock,
+      email: opts.email ?? mock,
+      whatsapp: opts.whatsapp ?? mock,
+    };
     let nowMs = Date.now() + 1000;
     const purgeOld = vi.fn<(now: Date) => Promise<number>>(() => Promise.resolve(0));
     const facade = {
@@ -146,6 +160,7 @@ describe("Notificações: enfileiramento pelo stream e envio no worker", () => {
       expireStale: repo.expireStale.bind(repo),
       claimDue: repo.claimDue.bind(repo),
       complete: repo.complete.bind(repo),
+      sentSince: opts.sentSince ?? repo.sentSince.bind(repo),
       purgeOld,
     };
     const lock = {
@@ -154,7 +169,11 @@ describe("Notificações: enfileiramento pelo stream e envio no worker", () => {
     };
     const locks = { acquire: vi.fn(() => Promise.resolve(lock as never)) };
     const job = new NotificationJob(
-      { WORKERS_ENABLED: "false", NOTIFY_TICK_MS: 10_000 },
+      {
+        WORKERS_ENABLED: "false",
+        NOTIFY_TICK_MS: 10_000,
+        WHATSAPP_DAILY_LIMIT: opts.dailyLimit ?? 50,
+      },
       db,
       facade,
       enqueuer,
@@ -364,6 +383,95 @@ describe("Notificações: enfileiramento pelo stream e envio no worker", () => {
       // nada mais a enviar
       expect(await s.run([t])).toEqual({ sent: 0, retried: 0, failed: 0, expired: 0 });
       expect(s.mock.sent).toHaveLength(2);
+    });
+
+    it("whatsapp: o canal recebe o número e o nome do destino", async () => {
+      const { t } = await enqueued([whatsapp()]);
+      const s = makeJob();
+      expect(await s.run([t])).toMatchObject({ sent: 1, failed: 0 });
+      expect(s.mock.sent.map((x) => x.target)).toEqual([
+        { kind: "whatsapp", phone: PHONE, destinationName: "Plantão" },
+      ]);
+    });
+
+    it("whatsapp no limite de 24 h → failed/daily_limit sem envio; os outros destinos seguem", async () => {
+      const { t, ids } = await enqueued([whatsapp(), whatsapp(), email()]);
+      const cheio = must(ids[0]);
+      const enviadas = (at: string) =>
+        ownerSql(
+          t,
+          `INSERT INTO notification_delivery
+             (tenant_id, destination_id, event_id, event_type, payload, status, sent_at)
+           SELECT $1, $2, gen_random_uuid(), 'ping', '{}', 'sent', now() - $3::interval
+             FROM generate_series(1, 2)`,
+          [t, cheio, at],
+        );
+      await enviadas("23 hours");
+      const s = makeJob({ dailyLimit: 2 });
+      expect(await s.run([t])).toEqual({ sent: 2, retried: 0, failed: 1, expired: 0 });
+      expect((await deliveriesOf(t)).find((r) => r.last_error !== null)).toMatchObject({
+        destination_id: cheio,
+        status: "failed",
+        attempts: 1,
+        last_error: "daily_limit",
+      });
+      expect(s.mock.sent).toHaveLength(2);
+    });
+
+    it("whatsapp: falha ao contar o limite → nada enviado, entrega segue pendente e as outras saem", async () => {
+      const { t, ids } = await enqueued([whatsapp(), email()]);
+      const s = makeJob({ sentSince: () => Promise.reject(new Error("banco fora")) });
+      expect(await s.run([t])).toEqual({ sent: 1, retried: 0, failed: 0, expired: 0 });
+      expect(s.mock.sent.map((x) => x.target.kind)).toEqual(["email"]);
+      const row = (await deliveriesOf(t)).find((r) => r.destination_id === ids[0]);
+      expect(row).toMatchObject({ status: "pending", attempts: 1, last_error: null });
+    });
+
+    it("whatsapp: enviadas há mais de 24 h não contam no limite", async () => {
+      const { t, ids } = await enqueued([whatsapp()]);
+      await ownerSql(
+        t,
+        `INSERT INTO notification_delivery
+           (tenant_id, destination_id, event_id, event_type, payload, status, sent_at)
+         VALUES ($1, $2, gen_random_uuid(), 'ping', '{}', 'sent', now() - interval '25 hours')`,
+        [t, must(ids[0])],
+      );
+      expect(await makeJob({ dailyLimit: 1 }).run([t])).toMatchObject({ sent: 1, failed: 0 });
+    });
+
+    it("whatsapp: token ou template recusado é logado como erro, com o código da Meta e sem o número", async () => {
+      const a = await enqueued([whatsapp()]);
+      const b = await enqueued([whatsapp()]);
+      const errors: Record<string, unknown>[] = [];
+      const spy = vi.spyOn(logger, "error").mockImplementation((f) => void errors.push(f));
+      logged.length = 0;
+      try {
+        const auth = scripted(() =>
+          Promise.resolve({
+            outcome: "retry",
+            error: "provider_auth",
+            statusCode: 401,
+            providerCode: 190,
+          }),
+        );
+        const template = scripted(() =>
+          Promise.resolve({
+            outcome: "fail",
+            error: "template_rejected",
+            statusCode: 404,
+            providerCode: 132001,
+          }),
+        );
+        expect(await makeJob({ whatsapp: auth }).run([a.t])).toMatchObject({ retried: 1 });
+        expect(await makeJob({ whatsapp: template }).run([b.t])).toMatchObject({ failed: 1 });
+      } finally {
+        spy.mockRestore();
+      }
+      expect(errors).toEqual([
+        expect.objectContaining({ code: "provider_auth", providerCode: 190, kind: "whatsapp" }),
+        expect.objectContaining({ code: "template_rejected", providerCode: 132001 }),
+      ]);
+      expect(JSON.stringify([...errors, ...logged])).not.toContain("5511988887777");
     });
 
     it("resultado retry → pending com next_attempt_at +1 min; na 5ª → failed", async () => {

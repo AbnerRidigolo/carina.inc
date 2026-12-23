@@ -462,22 +462,26 @@ model AopRun {
 /// em name, events, enabled e secret_ciphertext (GRANT por coluna); limite de 10 por tenant imposto
 /// pelo NotificationsRepository.
 model NotificationDestination {
-  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  tenantId         String   @map("tenant_id") @db.Uuid
-  /// webhook, email
+  id               String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  tenantId         String    @map("tenant_id") @db.Uuid
+  /// webhook, email, whatsapp
   kind             String
   /// 1..120 caracteres
   name             String
   /// só webhook: http(s), até 2048 caracteres
   url              String?
   /// só webhook: segredo selado (AES-256-GCM, `v1.<iv>.<tag>.<ct>`)
-  secretCiphertext String?  @map("secret_ciphertext")
+  secretCiphertext String?   @map("secret_ciphertext")
   /// só email: 1..5 endereços
   emails           String[]
+  /// só whatsapp: um número E.164
+  phone            String?
+  /// só whatsapp: quando o tenant declarou o opt-in de quem recebe
+  optInAt          DateTime? @map("opt_in_at") @db.Timestamptz(6)
   /// 1..3 dentre monitor.alert, aop.finished, action.executed
   events           String[]
-  enabled          Boolean  @default(true)
-  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  enabled          Boolean   @default(true)
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
 
   tenant     Tenant                 @relation(fields: [tenantId], references: [id], onDelete: Cascade)
   deliveries NotificationDelivery[]

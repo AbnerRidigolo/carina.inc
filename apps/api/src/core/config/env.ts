@@ -4,10 +4,10 @@ const emptyToUndefined = (v: unknown) => (v === "" ? undefined : v);
 const optionalSecret = z.preprocess(emptyToUndefined, z.string().min(1).optional());
 
 /**
- * Com token da brapi, a URL base precisa ser `https:` (o token vai no cabeçalho `Authorization` e
+ * Com token (brapi, WhatsApp), a URL base precisa ser `https:` (o token vai no cabeçalho `Authorization` e
  * iria em claro). Sem token, `http:` continua aceito. Também usada pela fumaça manual (smoke.ts).
  */
-export function brapiUrlAllowsToken(baseUrl: string, token: string | undefined): boolean {
+export function urlAllowsToken(baseUrl: string, token: string | undefined): boolean {
   if (token === undefined) return true;
   try {
     return new URL(baseUrl).protocol === "https:";
@@ -151,7 +151,7 @@ export const EnvSchema = z
      */
     API_KEY_REVALIDATE_TTL_MS: z.coerce.number().int().min(0).max(60_000).default(60_000),
     /**
-     * Notificações ao tenant (webhook e e-mail). `mock` (padrão fora de produção) não abre
+     * Notificações ao tenant (webhook, e-mail e WhatsApp). `mock` (padrão fora de produção) não abre
      * conexão nenhuma; `live` envia de verdade. Com NODE_ENV=production é OBRIGATÓRIA.
      */
     NOTIFY_MODE: z.preprocess(emptyToUndefined, z.enum(["live", "mock"]).optional()),
@@ -188,6 +188,31 @@ export const EnvSchema = z
     SMTP_PASSWORD: optionalSecret,
     /** Remetente dos e-mails. Obrigatório quando `SMTP_HOST` está definido. */
     SMTP_FROM: z.preprocess(emptyToUndefined, z.string().min(1).optional()),
+    /** Token da WhatsApp Cloud API (Meta). Só vale junto com `WHATSAPP_PHONE_NUMBER_ID`. */
+    WHATSAPP_TOKEN: optionalSecret,
+    /** Id (da Meta) do número que envia; não é o telefone. */
+    WHATSAPP_PHONE_NUMBER_ID: z.preprocess(
+      emptyToUndefined,
+      z.string().regex(/^\d+$/, "WHATSAPP_PHONE_NUMBER_ID tem só dígitos").optional(),
+    ),
+    /** Graph API com a versão. A v25.0 vale até 2028-07-29. */
+    WHATSAPP_BASE_URL: z.preprocess(
+      emptyToUndefined,
+      z.url({ protocol: /^https?$/ }).default("https://graph.facebook.com/v25.0"),
+    ),
+    /** Prefixo dos nomes dos templates aprovados (minúsculas, dígitos e `_`, regra da Meta). */
+    WHATSAPP_TEMPLATE_PREFIX: z.preprocess(
+      emptyToUndefined,
+      z
+        .string()
+        .regex(/^[a-z0-9_]{1,64}$/, "WHATSAPP_TEMPLATE_PREFIX: só minúsculas, dígitos e _")
+        .default("carina_"),
+    ),
+    /** Mensagens de WhatsApp por destino em 24 h corridas (a Meta cobra cada uma). */
+    WHATSAPP_DAILY_LIMIT: z.preprocess(
+      emptyToUndefined,
+      z.coerce.number().int().min(1).max(1000).default(50),
+    ),
   })
   .refine((e) => e.LLM_MODE !== "live" || e.OPENROUTER_API_KEY !== undefined, {
     path: ["OPENROUTER_API_KEY"],
@@ -197,7 +222,7 @@ export const EnvSchema = z
     path: ["LLM_MODE"],
     message: "LLM_MODE (live|mock) é obrigatória com NODE_ENV=production",
   })
-  .refine((e) => brapiUrlAllowsToken(e.BRAPI_BASE_URL, e.BRAPI_TOKEN), {
+  .refine((e) => urlAllowsToken(e.BRAPI_BASE_URL, e.BRAPI_TOKEN), {
     path: ["BRAPI_BASE_URL"],
     message: "BRAPI_BASE_URL precisa ser https quando BRAPI_TOKEN está definido",
   })
@@ -243,6 +268,21 @@ export const EnvSchema = z
     path: ["SMTP_FROM"],
     message: "SMTP_FROM é obrigatório quando SMTP_HOST está definido",
   })
+  .refine((e) => e.WHATSAPP_TOKEN === undefined || e.WHATSAPP_PHONE_NUMBER_ID !== undefined, {
+    path: ["WHATSAPP_PHONE_NUMBER_ID"],
+    message: "WHATSAPP_PHONE_NUMBER_ID é obrigatório quando WHATSAPP_TOKEN está definido",
+  })
+  .refine((e) => e.WHATSAPP_PHONE_NUMBER_ID === undefined || e.WHATSAPP_TOKEN !== undefined, {
+    path: ["WHATSAPP_TOKEN"],
+    message: "WHATSAPP_TOKEN é obrigatório quando WHATSAPP_PHONE_NUMBER_ID está definido",
+  })
+  .refine(
+    (e) => e.NODE_ENV !== "production" || urlAllowsToken(e.WHATSAPP_BASE_URL, e.WHATSAPP_TOKEN),
+    {
+      path: ["WHATSAPP_BASE_URL"],
+      message: "WHATSAPP_BASE_URL precisa ser https em produção (o token vai no cabeçalho)",
+    },
+  )
   .transform((e) => ({
     ...e,
     NOTIFY_MODE: e.NOTIFY_MODE ?? ("mock" as const),

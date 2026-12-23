@@ -2,7 +2,7 @@ import { z } from "zod";
 import { PortfolioAlertSchema } from "./monitor.js";
 
 /**
- * Contratos das notificações do tenant (webhook e e-mail). Este módulo importa só `monitor.ts`;
+ * Contratos das notificações do tenant (webhook, e-mail e WhatsApp). Este módulo importa só `monitor.ts`;
  * `ingestion.ts` importa daqui, então nada aqui pode importar `ingestion.ts` (evita ciclo).
  */
 
@@ -36,7 +36,7 @@ export const NotificationEventDataSchema = z.discriminatedUnion("kind", [
 ]);
 export type NotificationEventData = z.infer<typeof NotificationEventDataSchema>;
 
-/** Payload entregue, igual nos dois canais. Sem `tenantId`; `clientExternalId` no lugar do uuid. */
+/** Payload do evento, o mesmo em todos os canais. Sem `tenantId`; `clientExternalId` no lugar do uuid. */
 const payloadBase = {
   eventId: z.uuid(),
   occurredAt: z.iso.datetime(),
@@ -64,6 +64,11 @@ const webhookUrl = z
   .max(2048)
   .refine((raw) => !/^https?:\/\/[^/?#]*@/i.test(raw), "a URL não pode ter usuário:senha");
 
+/** E.164: `+`, código do país e número, só dígitos (8 a 15 no total). */
+const phoneField = z
+  .string()
+  .regex(/^\+[1-9]\d{7,14}$/, "o número precisa estar no formato +5511988887777");
+
 export const DestinationCreateSchema = z.discriminatedUnion("kind", [
   z.object({
     kind: z.literal("webhook"),
@@ -77,16 +82,27 @@ export const DestinationCreateSchema = z.discriminatedUnion("kind", [
     emails: z.array(z.email()).min(1).max(5),
     events: eventsField,
   }),
+  z.object({
+    kind: z.literal("whatsapp"),
+    name: nameField,
+    // Um número por destino: o WhatsApp envia por número, e numa lista a falha de um reenviaria a
+    // mensagem para quem já recebeu.
+    phone: phoneField,
+    // A Meta exige o opt-in de quem recebe: o tenant declara que o tem.
+    optIn: z.literal(true),
+    events: eventsField,
+  }),
 ]);
 export type DestinationCreate = z.infer<typeof DestinationCreateSchema>;
 
 /** Destino como o tenant o vê: nunca carrega o segredo. */
 export const DestinationSchema = z.object({
   id: z.uuid(),
-  kind: z.enum(["webhook", "email"]),
+  kind: z.enum(["webhook", "email", "whatsapp"]),
   name: nameField,
   url: z.string().nullable(),
   emails: z.array(z.string()).nullable(),
+  phone: z.string().nullable(),
   events: eventsField,
   enabled: z.boolean(),
   createdAt: z.iso.datetime(),
@@ -119,6 +135,10 @@ export const DeliveryErrorCodeSchema = z.enum([
   "config_missing",
   "destination_disabled",
   "expired",
+  "provider_auth",
+  "template_rejected",
+  "recipient_rejected",
+  "daily_limit",
 ]);
 export type DeliveryErrorCode = z.infer<typeof DeliveryErrorCodeSchema>;
 

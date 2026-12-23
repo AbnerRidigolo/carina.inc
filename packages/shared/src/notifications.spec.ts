@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { StreamEventSchema } from "./ingestion.js";
 import {
+  DeliveryErrorCodeSchema,
   DestinationCreateSchema,
   DestinationPatchSchema,
   DestinationSchema,
@@ -193,6 +194,7 @@ describe("DestinationSchema", () => {
       name: "n",
       url: "https://example.com/x",
       emails: null,
+      phone: null,
       events: ["monitor.alert"],
       enabled: true,
       createdAt: "2026-11-27T10:00:00.000Z",
@@ -233,5 +235,43 @@ describe("NotificationPayloadSchema", () => {
   it("não devolve tenantId", () => {
     const r = p({ type: "ping", data: {}, tenantId: "ten1" });
     expect(r.success && "tenantId" in r.data).toBe(false);
+  });
+});
+
+describe("destino whatsapp", () => {
+  const base = {
+    kind: "whatsapp",
+    name: "Plantão",
+    phone: "+5511988887777",
+    optIn: true,
+    events: ["monitor.alert"],
+  };
+
+  it("aceita um número E.164 com opt-in declarado", () => {
+    expect(DestinationCreateSchema.parse(base)).toEqual(base);
+  });
+
+  it.each([
+    ["sem +", "5511988887777"],
+    ["com máscara", "+55 (11) 98888-7777"],
+    ["curto demais", "+5511988"],
+    ["longo demais", "+5511988887777000"],
+    ["código de país com zero", "+0511988887777"],
+    ["quebra de linha no fim", "+5511988887777\n"],
+  ])("recusa número %s", (_nome, phone) => {
+    expect(DestinationCreateSchema.safeParse({ ...base, phone }).success).toBe(false);
+  });
+
+  it("recusa lista de números e opt-in ausente, falso ou em texto", () => {
+    expect(DestinationCreateSchema.safeParse({ ...base, phone: [base.phone] }).success).toBe(false);
+    for (const optIn of [undefined, false, "true"]) {
+      expect(DestinationCreateSchema.safeParse({ ...base, optIn }).success).toBe(false);
+    }
+  });
+
+  it("os códigos de erro novos fazem parte do contrato", () => {
+    for (const c of ["provider_auth", "template_rejected", "recipient_rejected", "daily_limit"]) {
+      expect(DeliveryErrorCodeSchema.safeParse(c).success).toBe(true);
+    }
   });
 });

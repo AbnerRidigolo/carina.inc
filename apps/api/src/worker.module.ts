@@ -12,6 +12,7 @@ import { MarketCoreModule } from "./modules/market/market-core.module.js";
 import { MonitorCoreModule } from "./modules/monitor/monitor-core.module.js";
 import { NotificationsCoreModule } from "./modules/notifications/notifications-core.module.js";
 import { OrchestratorModule } from "./modules/orchestrator/orchestrator.module.js";
+import { StreamsCoreModule } from "./modules/streams/streams-core.module.js";
 
 /**
  * Módulo raiz do processo de workers (main.worker.ts, sem HTTP): só os módulos de SERVIÇO de que
@@ -34,6 +35,7 @@ import { OrchestratorModule } from "./modules/orchestrator/orchestrator.module.j
  *   entregas; envio a cada NOTIFY_TICK_MS com lock global `notify:tick`).
  * - BillingCoreModule → InvoiceJob (fechamento mensal das faturas a cada INVOICE_TICK_MS com lock
  *   global `billing:invoice-tick`; o mês M fecha 1 h depois do início de M+1 em São Paulo).
+ * - StreamsCoreModule → StreamCleanupJob (de hora em hora, lock global `streams:cleanup`).
  */
 @Module({
   imports: [
@@ -50,6 +52,7 @@ import { OrchestratorModule } from "./modules/orchestrator/orchestrator.module.j
     MonitorCoreModule,
     NotificationsCoreModule,
     OrchestratorModule,
+    StreamsCoreModule,
   ],
 })
 export class WorkerModule {}

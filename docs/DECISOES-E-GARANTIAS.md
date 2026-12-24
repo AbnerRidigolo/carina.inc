@@ -459,7 +459,8 @@ Fluxo em [ARCHITECTURE.md](ARCHITECTURE.md#21-exclusão-de-um-cliente-final-eras
 - **O que já saiu** para o provedor de IA, webhook, e-mail ou WhatsApp não volta.
 - **Texto livre** que cite a pessoa sem ligação com ela (nome de um AOP, conversa de outro cliente) não é
   achado.
-- **Redis:** os streams guardam o id interno, que não aponta mais para ninguém, e o ativo dos alertas.
+- **Redis:** os streams guardam por até 7 dias (30 nas DLQs) o id interno, que não aponta mais para
+  ninguém, e o ativo dos alertas.
 - **Logs** já gravados guardam o mesmo id interno até girarem.
 - **O código pode voltar:** um chat ou uma importação posterior com ele cria um cliente novo, vazio.
 - **Guarda legal** (CVM, fiscal) é do tenant, que deve exportar o que precisar antes. Confirme os prazos
@@ -532,6 +533,7 @@ Postgres e Redis reais (no CI, `pgvector/pgvector:pg17` e `redis:7-alpine`), con
 | Aprovação `approved` **órfã** (o thread não espera por ela, conferido no checkpoint pelo worker) termina em `needs_review`, auditada, sem executar. Uma aprovação **esperada** nunca é fechada pela reconciliação: depois de 1 h segue republicada com backoff e aviso, e executa quando o worker volta. Uma espera presa por execução já terminal é curada no próximo turno, sem executar | [`resume.int.spec.ts`](../apps/api/test/orchestrator/resume.int.spec.ts) ("aprovação aprovada órfã", "aprovada e ESPERADA pelo thread além de 1 h", "execução já terminal (needs_review)", "corrida: fechamento de órfã…") |
 | O broadcast da inbox só chega ao socket do **mesmo tenant e cliente** | [`ws.e2e.spec.ts`](../apps/api/test/chat/ws.e2e.spec.ts) ("broadcast da inbox") |
 | **Streams**: retentativa, DLQ após 5 entregas, dedup por `eventId`, entrada inválida não derruba o loop | [`streams.int.spec.ts`](../apps/api/test/redis/streams.int.spec.ts), [`resume.int.spec.ts`](../apps/api/test/orchestrator/resume.int.spec.ts) |
+| **Streams: limpeza sem perda**: apaga por idade só o que todos os grupos confirmaram; entrada não lida ou pendente segura o corte; consumidor morto sai e o que tem pendência fica | [`streams.int.spec.ts`](../apps/api/test/redis/streams.int.spec.ts) ("limpeza (trim e consumidores mortos)") |
 | **Ingestão idempotente**: o mesmo lote duas vezes não duplica; lote cobrado ⇔ lote gravado | [`ingestion.e2e.spec.ts`](../apps/api/test/data-ingestion/ingestion.e2e.spec.ts) |
 | **Limites atômicos**: 50 `reserve` concorrentes com cota 10 → exatamente 10; 429 sempre com `Retry-After` | [`limits.int.spec.ts`](../apps/api/test/limits/limits.int.spec.ts) |
 | **Watchtower sem ReDoS**: tempo linear em entradas adversariais de 1 MB; paridade com o Python | [`inspect-text.perf.spec.ts`](../apps/api/src/modules/watchtower/inspect-text.perf.spec.ts), [`inspect-text.parity.spec.ts`](../apps/api/src/modules/watchtower/inspect-text.parity.spec.ts) |
@@ -740,7 +742,9 @@ O que **não** está feito ou tem limite conhecido:
   enquanto as outras rotas usam o `externalId`.
 - **Turno que termina depois de o cliente desconectar** é cobrado, mas a resposta não pode ser
   recuperada pela API.
-- **Streams sem `MAXLEN`.** `jobs`, `inbox.events`, `notifications` e as DLQs crescem sem limite.
+- **Streams limitados por idade, não por tamanho.** O `StreamCleanupJob` apaga o que já foi processado
+  (1 dia em `inbox.events`, 7 em `jobs` e `notifications`, 30 nas DLQs), mas um grupo parado segura o
+  stream dele: acompanhe o aviso "Grupo atrasado além do prazo do stream" no log.
 - **Atualização após aprovar.** Na UI, o painel de uso só se atualiza no fim de um turno de chat
   ou pelo botão "Atualizar", não quando chega `approval_executed`.
 - **Cobrança só calculada.** A mensalidade gera fatura, mas não há meio de pagamento, troca de
@@ -751,17 +755,14 @@ O que **não** está feito ou tem limite conhecido:
 
 Próximos passos de engenharia, em ordem de prioridade:
 
-1. `MAXLEN`/trim dos streams e offset inicial dos consumer groups.
-2. Nomes de consumer estáveis por réplica, ou `XGROUP DELCONSUMER` dos ociosos (hoje cada
-   processo cria um nome novo).
-3. Mapear erros do Prisma/Postgres (42501, P2002, classe 22) para Problem Details específicos, em
+1. Mapear erros do Prisma/Postgres (42501, P2002, classe 22) para Problem Details específicos, em
    vez de 500 genérico.
-4. Limite para a criação de `client`: hoje cada `clientId` novo num ticket ou chat cria um cliente.
-5. `MODELS_CONFIG_PATH` dentro do `EnvSchema` (hoje é lida fora da validação).
-6. Reconciliação: trocar as políticas SELECT da migração 0004 (por `current_user`/`session_user`)
+2. Limite para a criação de `client`: hoje cada `clientId` novo num ticket ou chat cria um cliente.
+3. `MODELS_CONFIG_PATH` dentro do `EnvSchema` (hoje é lida fora da validação).
+4. Reconciliação: trocar as políticas SELECT da migração 0004 (por `current_user`/`session_user`)
    por um papel dedicado `carina_reconciler`, ou cobri-las com um teste de catálogo.
-7. Remover código morto restante: `ExecutorAgent.request`, `INSTITUTIONS`,
+5. Remover código morto restante: `ExecutorAgent.request`, `INSTITUTIONS`,
    `MODEL_FACTORY_OPTIONS`.
-8. Alinhar a classe de erro do modo mock (`ValidationError`) com a do live
+6. Alinhar a classe de erro do modo mock (`ValidationError`) com a do live
    (`AllProvidersFailedError`) para saída fora do schema.
 

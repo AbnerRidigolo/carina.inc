@@ -23,6 +23,7 @@ import { MarketService } from "../../src/modules/market/market.service.js";
 import { MarketController } from "../../src/modules/market/market.controller.js";
 import { HealthController } from "../../src/modules/health/health.controller.js";
 import { ErasureSweepJob } from "../../src/modules/erasure/erasure-sweep.job.js";
+import { StreamCleanupJob } from "../../src/modules/streams/stream-cleanup.job.js";
 import { ImportCleanupJob } from "../../src/modules/imports/import-cleanup.job.js";
 import { ImportWorker } from "../../src/modules/imports/import.worker.js";
 import { ReconciliationJob } from "../../src/modules/inbox/reconciliation.job.js";
@@ -97,6 +98,7 @@ describe("grafo de módulos de produção", () => {
     expect(ref.get(ImportWorker).running).toBe(true);
     expect(ref.get(ImportCleanupJob).running).toBe(true);
     expect(ref.get(ErasureSweepJob).running).toBe(true);
+    expect(ref.get(StreamCleanupJob).running).toBe(true);
     expect(ref.get(MonitorJob).running).toBe(true);
     expect(ref.get(AopJob).running).toBe(true);
     expect(ref.get(NotificationJob).running).toBe(true);
@@ -122,6 +124,7 @@ describe("grafo de módulos de produção", () => {
     expect(ref.get(ImportWorker).running).toBe(false);
     expect(ref.get(ImportCleanupJob).running).toBe(false);
     expect(ref.get(ErasureSweepJob).running).toBe(false);
+    expect(ref.get(StreamCleanupJob).running).toBe(false);
     expect(ref.get(MonitorJob).running).toBe(false);
     expect(ref.get(AopJob).running).toBe(false);
     expect(ref.get(NotificationJob).running).toBe(false);
@@ -160,6 +163,7 @@ describe("grafo de módulos de produção", () => {
     expect(ref.get(ImportWorker).running).toBe(true);
     expect(ref.get(ImportCleanupJob).running).toBe(true);
     expect(ref.get(ErasureSweepJob).running).toBe(true);
+    expect(ref.get(StreamCleanupJob).running).toBe(true);
     expect(ref.get(MonitorJob).running).toBe(true);
     expect(ref.get(AopJob).running).toBe(true);
     expect(ref.get(NotificationJob).running).toBe(true);

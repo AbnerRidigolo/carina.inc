@@ -1,9 +1,15 @@
 import { randomUUID } from "node:crypto";
 import type { StreamEvent } from "@carina/shared";
+import { Logger } from "@nestjs/common";
 import { Redis } from "ioredis";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ValidationError } from "../../src/core/errors/domain-errors.js";
-import { StreamsService, type StreamName } from "../../src/core/redis/streams.service.js";
+import { LockService } from "../../src/core/redis/lock.service.js";
+import { STREAMS, StreamsService, type StreamName } from "../../src/core/redis/streams.service.js";
+import {
+  STREAM_CLEANUP_LOCK_KEY,
+  StreamCleanupJob,
+} from "../../src/modules/streams/stream-cleanup.job.js";
 import { redisUrl } from "../setup/db.js";
 import { redisDbOf } from "../setup/redis-dbs.js";
 
@@ -492,6 +498,142 @@ describe("StreamsService", () => {
       ac.abort();
       await svc.tail(stream, () => undefined, ac.signal);
       expect(probe.conns).toHaveLength(0);
+    });
+  });
+
+  describe("limpeza (trim e consumidores mortos)", () => {
+    const AGORA = 1_800_000_000_000;
+    /** Entradas com id (instante) escolhido: 100, 200… ms antes ou depois do corte. */
+    const at = (stream: string, ms: number) => redis.xadd(stream, `${ms}-0`, "data", "{}");
+    const ids = async (stream: string) =>
+      (await redis.xrange(stream, "-", "+")).map(([id]) => Number(id.split("-")[0]) - AGORA);
+    const seed = async (stream: string) => {
+      for (const ms of [-300, -200, -100, 0, 100]) await at(stream, AGORA + ms);
+    };
+    const read = (stream: string, group: string, count: number, consumer = "c") =>
+      redis.xreadgroup("GROUP", group, consumer, "COUNT", count, "STREAMS", stream, ">");
+
+    it("apaga o que é mais velho que o corte e já foi confirmado por todos os grupos", async () => {
+      await seed("jobs");
+      for (const g of ["a", "b"]) {
+        await redis.xgroup("CREATE", "jobs", g, "0");
+        await read("jobs", g, 10);
+        const all = (await redis.xrange("jobs", "-", "+")).map(([id]) => id);
+        await redis.xack("jobs", g, ...all);
+      }
+      expect(await svc.trim("jobs", AGORA)).toEqual({ removed: 3, heldBy: [] });
+      expect(await ids("jobs")).toEqual([0, 100]);
+    });
+
+    it("não apaga o que um grupo ainda não leu", async () => {
+      await seed("jobs");
+      await redis.xgroup("CREATE", "jobs", "rapido", "$");
+      await redis.xgroup("CREATE", "jobs", "lento", "0");
+      await read("jobs", "lento", 1);
+      await redis.xack("jobs", "lento", `${AGORA - 300}-0`);
+      // A última entregue ao grupo lento pode ficar; as seguintes têm de ficar.
+      expect(await svc.trim("jobs", AGORA)).toEqual({ removed: 0, heldBy: ["lento"] });
+      expect(await ids("jobs")).toEqual([-300, -200, -100, 0, 100]);
+      await read("jobs", "lento", 1);
+      await redis.xack("jobs", "lento", `${AGORA - 200}-0`);
+      expect(await svc.trim("jobs", AGORA)).toEqual({ removed: 1, heldBy: ["lento"] });
+      expect(await ids("jobs")).toEqual([-200, -100, 0, 100]);
+    });
+
+    it("stream parado com tudo confirmado é esvaziado, sem acusar atraso", async () => {
+      await at("jobs", AGORA - 300);
+      await redis.xgroup("CREATE", "jobs", "g", "0");
+      await read("jobs", "g", 10);
+      await redis.xack("jobs", "g", `${AGORA - 300}-0`);
+      expect(await svc.trim("jobs", AGORA)).toEqual({ removed: 1, heldBy: [] });
+      expect(await redis.xlen("jobs")).toBe(0);
+    });
+
+    it("não apaga entrada lida e não confirmada, nem as seguintes", async () => {
+      await seed("jobs");
+      await redis.xgroup("CREATE", "jobs", "g", "0");
+      await read("jobs", "g", 10);
+      await redis.xack("jobs", "g", `${AGORA - 300}-0`, `${AGORA - 100}-0`);
+      expect(await svc.trim("jobs", AGORA)).toEqual({ removed: 1, heldBy: ["g"] });
+      expect(await ids("jobs")).toEqual([-200, -100, 0, 100]);
+    });
+
+    it("grupo que nunca leu segura o stream inteiro; sem grupo nenhum, jobs não é tocado", async () => {
+      await seed("jobs");
+      expect(await svc.trim("jobs", AGORA)).toEqual({ removed: 0, heldBy: [] });
+      await redis.xgroup("CREATE", "jobs", "g", "0");
+      expect(await svc.trim("jobs", AGORA)).toEqual({ removed: 0, heldBy: ["g"] });
+      expect(await ids("jobs")).toHaveLength(5);
+    });
+
+    it("inbox.events e as DLQs não têm grupo: vale só a idade", async () => {
+      for (const s of ["inbox.events", "jobs.dlq"] as const) {
+        await seed(s);
+        expect(await svc.trim(s, AGORA)).toEqual({ removed: 3, heldBy: [] });
+        expect(await ids(s)).toEqual([0, 100]);
+      }
+    });
+
+    it("stream que não existe → nada a fazer, e ele não é criado", async () => {
+      expect(await svc.trim("jobs", AGORA)).toEqual({ removed: 0, heldBy: [] });
+      expect(await svc.removeIdleConsumers("jobs", 0)).toBe(0);
+      expect(await redis.exists("jobs")).toBe(0);
+    });
+
+    it("stream esvaziado pelo trim: o tail entrega o próximo evento e o grupo segue", async () => {
+      await redis.xadd("inbox.events", "100-0", "data", "{}");
+      await svc.trim("inbox.events", AGORA);
+      expect(await redis.xlen("inbox.events")).toBe(0);
+      const got: string[] = [];
+      const ac = new AbortController();
+      const done = svc.tail("inbox.events", (e) => got.push(e.eventId), ac.signal);
+      const e = ev();
+      await svc.publish("inbox.events", e);
+      await until(() => got.length === 1);
+      ac.abort();
+      await done;
+      expect(got).toEqual([e.eventId]);
+    });
+
+    it("remove consumidor parado sem pendências; mantém o ativo e o que tem pendência", async () => {
+      await seed("jobs");
+      await redis.xgroup("CREATE", "jobs", "g", "0");
+      await read("jobs", "g", 1, "com-pendencia");
+      await redis.xgroup("CREATECONSUMER", "jobs", "g", "morto");
+      await new Promise((r) => setTimeout(r, 300));
+      await redis.xgroup("CREATECONSUMER", "jobs", "g", "vivo");
+      expect(await svc.removeIdleConsumers("jobs", 250)).toBe(1);
+      const rows = (await redis.xinfo("CONSUMERS", "jobs", "g")) as unknown[][];
+      expect(rows.map((r) => r[1]).sort()).toEqual(["com-pendencia", "vivo"]);
+      expect(await pending("jobs")).toBe(1);
+    });
+
+    it("a volta do job limpa cada stream pelo prazo dele e avisa do grupo atrasado", async () => {
+      const dia = 86_400_000;
+      const locks = new LockService(redis);
+      const job = new StreamCleanupJob({ WORKERS_ENABLED: "false" }, svc, locks, () => AGORA);
+      const warn = vi.spyOn(Logger.prototype, "warn").mockImplementation(() => undefined);
+      for (const s of STREAMS) {
+        for (const d of [31, 8, 2, 0]) await at(s, AGORA - d * dia);
+        for (const d of [31, 8, 2, 0]) await at(`${s}.dlq`, AGORA - d * dia - 1).catch(() => null);
+      }
+      await redis.xgroup("CREATE", "jobs", "atrasado", "0");
+      await redis.xgroup("CREATE", "notifications", "notify", "$");
+
+      expect(await job.runOnce()).toMatchObject({ skipped: false });
+      const dias = async (s: string) => (await ids(s)).map((ms) => Math.round((0 - ms) / dia));
+      expect(await dias("jobs")).toEqual([31, 8, 2, 0]);
+      expect(await dias("notifications")).toEqual([2, 0]);
+      expect(await dias("inbox.events")).toEqual([0]);
+      for (const s of STREAMS) expect(await dias(`${s}.dlq`)).toEqual([8, 2, 0]);
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ stream: "jobs", groups: ["atrasado"] }),
+      );
+      warn.mockRestore();
+
+      const lock = await locks.acquire(STREAM_CLEANUP_LOCK_KEY, 5000);
+      expect(await job.runOnce()).toEqual({ skipped: true, removed: 0, consumers: 0 });
+      await lock?.release();
     });
   });
 

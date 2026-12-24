@@ -20,6 +20,7 @@ import { MarketModule } from "./modules/market/market.module.js";
 import { MonitorModule } from "./modules/monitor/monitor.module.js";
 import { NotificationsModule } from "./modules/notifications/notifications.module.js";
 import { OrchestratorModule } from "./modules/orchestrator/orchestrator.module.js";
+import { StreamsCoreModule } from "./modules/streams/streams-core.module.js";
 import { TenancyModule } from "./modules/tenancy/tenancy.module.js";
 import { WatchtowerModule } from "./modules/watchtower/watchtower.module.js";
 
@@ -66,6 +67,7 @@ export class AppModule {
         AgentsModule,
         InboxModule,
         OrchestratorModule,
+        StreamsCoreModule,
         ChatModule,
         HealthModule,
       ],

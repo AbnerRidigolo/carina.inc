@@ -13,7 +13,7 @@ antiga foi removida e está no [histórico do Git](https://github.com/AbnerRidig
 | Processo | Entrada | O que roda |
 | --- | --- | --- |
 | `api` | `apps/api/src/main.ts` → `createApiApp()` | REST (`/api/*`), WebSocket do chat (`/ws/chat`, mesma porta), `InboxBroadcast`. Com `WORKERS_ENABLED !== "false"`, também os workers (útil em desenvolvimento, um processo só) |
-| `worker` | `apps/api/src/main.worker.ts` → `createWorkerContext()` | `SyncWorker` (grupo `sync` em `jobs`), `ResumeWorker` (grupo `resumers` em `jobs`), `ImportWorker` (grupo `imports` em `jobs`), `ReconciliationJob` (timer de 60 s com lock Redis), `ImportCleanupJob` (timer de 5 min com lock Redis), `ErasureSweepJob` (timer de 10 min com lock Redis; ver [§21](#21-exclusão-de-um-cliente-final-erasure)) e `MonitorJob` (timer de 10 min, só no pregão, com lock Redis; ver [§15](#15-monitor-de-carteira-monitor)) e `AopJob` (agenda a cada `AOP_TICK_MS` com lock Redis e consumidor do grupo `aops` em `jobs`; ver [§18](#18-procedimentos-agendados-aops)) e `NotificationJob` (envio a cada `NOTIFY_TICK_MS` com lock Redis e consumidor do grupo `notify` em `notifications`; ver [§19](#19-notificações-ao-tenant-notifications)). Força `WORKERS_ENABLED=true` e não abre porta |
+| `worker` | `apps/api/src/main.worker.ts` → `createWorkerContext()` | `SyncWorker` (grupo `sync` em `jobs`), `ResumeWorker` (grupo `resumers` em `jobs`), `ImportWorker` (grupo `imports` em `jobs`), `ReconciliationJob` (timer de 60 s com lock Redis), `ImportCleanupJob` (timer de 5 min com lock Redis), `ErasureSweepJob` (timer de 10 min com lock Redis; ver [§21](#21-exclusão-de-um-cliente-final-erasure)), `StreamCleanupJob` (de hora em hora; ver [§11](#11-redis-streams)) e `MonitorJob` (timer de 10 min, só no pregão, com lock Redis; ver [§15](#15-monitor-de-carteira-monitor)) e `AopJob` (agenda a cada `AOP_TICK_MS` com lock Redis e consumidor do grupo `aops` em `jobs`; ver [§18](#18-procedimentos-agendados-aops)) e `NotificationJob` (envio a cada `NOTIFY_TICK_MS` com lock Redis e consumidor do grupo `notify` em `notifications`; ver [§19](#19-notificações-ao-tenant-notifications)). Força `WORKERS_ENABLED=true` e não abre porta |
 | `migrate` | `prisma migrate deploy` (imagem `migrate`) | Migrações 0001–0009, escritas à mão, como `carina_migrator`. Roda uma vez |
 | `seed` | `node dist/seed/seed.js` | Tenant `demo` (id fixo), duas chaves e três clientes sintéticos já sincronizados. Idempotente |
 | `admin` | `node dist/admin/admin.js` (só no `docker-compose.prod.yml`) | Comandos do operador: criar, suspender e reativar tenants; criar, listar e revogar chaves. Como `carina_migrator`; roda e sai |
@@ -402,6 +402,10 @@ worker: consome import.requested → UPDATE status queued→parsing (claim atôm
 - Dedup: `SET dedup:<stream>:<eventId> NX EX 86400`.
 - Os eventos são validados com Zod (`StreamEvent`) ao publicar e ao consumir. Uma entrada
   inválida vai direto para a DLQ.
+- **Limpeza** (`StreamCleanupJob`, de hora em hora, lock `streams:cleanup`): `XTRIM MINID` por idade
+  (`inbox.events` 1 dia, `jobs` e `notifications` 7, DLQs 30), sem passar da primeira entrada que algum
+  grupo não leu ou não confirmou; um grupo atrasado gera aviso. Também remove dos grupos os consumidores
+  parados há mais de 1 dia e sem pendências.
 - O tail resolve o id inicial uma vez (`XREVRANGE`) e avança o cursor. Assim não perde evento
   entre dois `BLOCK`s.
 

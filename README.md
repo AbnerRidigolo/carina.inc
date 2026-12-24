@@ -633,7 +633,7 @@ limite conhecido:
 - **Importação sem arquivo real.** OFX, CSV e a planilha da B3 foram reconstruídos da documentação
   pública; PDF SINACOR, `INVSTMTRS` e o resto estão em
   [Importação de arquivos](docs/DECISOES-E-GARANTIAS.md#importação-de-arquivos-fase-2-entrega-1).
-- **Modo live sem teste automatizado**, Redis Streams sem `MAXLEN` e uma instância só exercitada.
+- **Modo live sem teste automatizado** e uma instância só exercitada.
 - As chaves de demo são públicas, e o ticket do WebSocket vai na query string (vale 30 s e uma
   vez).
 - **A chave de cifra das notificações do `docker-compose.yml` é PÚBLICA** (está neste

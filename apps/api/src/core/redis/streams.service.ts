@@ -4,7 +4,10 @@ import type { Redis } from "ioredis";
 import { ValidationError } from "../errors/domain-errors.js";
 import { REDIS } from "./redis.tokens.js";
 
-export type StreamName = "inbox.events" | "notifications" | "jobs";
+export const STREAMS = ["inbox.events", "notifications", "jobs"] as const;
+export type StreamName = (typeof STREAMS)[number];
+/** Streams consumidos por grupos: sem nenhum grupo criado, nada neles foi processado ainda. */
+const GROUP_STREAMS: readonly string[] = ["notifications", "jobs"] satisfies StreamName[];
 
 export const STREAMS_OPTIONS = Symbol("STREAMS_OPTIONS");
 
@@ -42,6 +45,41 @@ export interface ConsumeOptions {
    * (o que chegou com o consumidor parado não se perde).
    */
   startId?: "0" | "$";
+}
+
+export interface TrimResult {
+  removed: number;
+  /** Grupos com entrada mais velha que o corte ainda não lida ou não confirmada. */
+  heldBy: string[];
+}
+
+/**
+ * Remove do grupo os consumidores parados há mais de ARGV[2] ms e sem pendências. Num script só: o
+ * DELCONSUMER apaga as pendências do consumidor, que não podem surgir entre a checagem e a remoção.
+ */
+const REMOVE_IDLE_CONSUMERS_LUA = `
+local removed = 0
+for _, row in ipairs(redis.call('XINFO', 'CONSUMERS', KEYS[1], ARGV[1])) do
+  local c = {}
+  for i = 1, #row, 2 do c[row[i]] = row[i + 1] end
+  if c.pending == 0 and c.idle > tonumber(ARGV[2]) then
+    redis.call('XGROUP', 'DELCONSUMER', KEYS[1], ARGV[1], c.name)
+    removed = removed + 1
+  end
+end
+return removed`;
+
+/** `<ms>-<seq>` do Redis, comparável (o seq cabe em 64 bits). */
+function idValue(id: string): bigint {
+  const [ms = "0", seq = "0"] = id.split("-");
+  return (BigInt(ms) << 64n) + BigInt(seq);
+}
+
+/** Campos de uma resposta plana do XINFO. */
+function infoFields(row: unknown[]): Map<unknown, unknown> {
+  const map = new Map<unknown, unknown>();
+  for (let i = 0; i < row.length; i += 2) map.set(row[i], row[i + 1]);
+  return map;
 }
 
 type RawEntry = [id: string, fields: string[] | null];
@@ -238,6 +276,61 @@ export class StreamsService {
       signal.removeEventListener("abort", onAbort);
       blocking.disconnect();
     }
+  }
+
+  /**
+   * Apaga as entradas publicadas antes de `beforeMs`, sem passar da primeira que algum grupo ainda
+   * não leu ou não confirmou: um limite cego (`MAXLEN`) poderia descartar a retomada de uma ordem já
+   * aprovada. O tail não usa grupo; para ele vale só a idade.
+   *
+   * A ordem das leituras importa: último id do stream, depois a posição do grupo, depois as
+   * pendências dele. O que chegar ou for lido no meio tem id maior que o limite calculado.
+   */
+  async trim(stream: StreamName | `${StreamName}.dlq`, beforeMs: number): Promise<TrimResult> {
+    if ((await this.redis.exists(stream)) === 0) return { removed: 0, heldBy: [] };
+    const info = infoFields((await this.redis.xinfo("STREAM", stream)) as unknown[]);
+    const last = idValue(String(info.get("last-generated-id")));
+    const groups = await this.groups(stream);
+    if (groups.length === 0 && GROUP_STREAMS.includes(stream)) return { removed: 0, heldBy: [] };
+
+    let limit = `${String(Math.max(0, Math.floor(beforeMs)))}-0`;
+    const cutoff = idValue(limit);
+    const heldBy: string[] = [];
+    for (const { name, lastDelivered } of groups) {
+      const summary = (await this.redis.xpending(stream, name)) as [number, string | null];
+      const oldestPending = summary[1];
+      const caughtUp = idValue(lastDelivered) >= last;
+      const bound = oldestPending ?? (caughtUp ? null : lastDelivered);
+      if (bound === null || idValue(bound) >= cutoff) continue;
+      heldBy.push(name);
+      if (idValue(bound) < idValue(limit)) limit = bound;
+    }
+    return { removed: await this.redis.xtrim(stream, "MINID", limit), heldBy };
+  }
+
+  /**
+   * Remove dos grupos do stream os consumidores sem pendências parados há mais de `idleMs`: cada
+   * processo cria um nome novo, e os dos que já morreram se acumulariam. Um vivo que por acaso seja
+   * removido volta a existir na leitura seguinte.
+   */
+  async removeIdleConsumers(stream: StreamName, idleMs: number): Promise<number> {
+    if ((await this.redis.exists(stream)) === 0) return 0;
+    let removed = 0;
+    for (const { name } of await this.groups(stream)) {
+      removed += Number(await this.redis.eval(REMOVE_IDLE_CONSUMERS_LUA, 1, stream, name, idleMs));
+    }
+    return removed;
+  }
+
+  private async groups(stream: string): Promise<{ name: string; lastDelivered: string }[]> {
+    const rows = (await this.redis.xinfo("GROUPS", stream)) as unknown[][];
+    return rows.map((row) => {
+      const fields = infoFields(row);
+      return {
+        name: String(fields.get("name")),
+        lastDelivered: String(fields.get("last-delivered-id")),
+      };
+    });
   }
 
   /** Id da última entrada do stream, ou `0-0` se estiver vazio ou não existir. */

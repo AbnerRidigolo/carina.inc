@@ -2,6 +2,9 @@
 ### O que vendemos para bancos, fintechs, bigtechs e startups
 #### Versão 1.0 — Junho 2026
 
+> Visão comercial, não a lista do que está pronto. O que existe hoje está no
+> [README](../README.md) e em [AGENTS.md](AGENTS.md).
+
 ---
 
 ## A IDEIA CENTRAL

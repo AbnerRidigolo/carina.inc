@@ -1,4 +1,4 @@
-# Decisões, garantias e limitações — CARINA (fase 1)
+# Decisões, garantias e limitações — CARINA
 
 Este documento reúne o material de referência que o [README](../README.md) resume: as decisões de
 arquitetura, os defeitos do Python que foram corrigidos, cada garantia com o teste que a prova, os
@@ -590,13 +590,12 @@ Cada arquivo de teste usa um DB lógico próprio do Redis
 ([`redis-dbs.ts`](../apps/api/test/setup/redis-dbs.ts)), e os projetos `unit` → `int` → `e2e` rodam
 em sequência numa execução única.
 
-O CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) tem três jobs:
+O CI ([`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) tem dois jobs:
 
 - `typescript`: lint, typecheck, unidade, integração, E2E, cobertura e build, com service
   containers PG17 + pgvector e Redis 7;
 - `compose-smoke`: `docker compose up --wait` sem chaves de API e o roteiro de aprovação pelo
-  proxy do web;
-- `legacy-python`: os testes da versão antiga.
+  proxy do web.
 
 ## Segurança: o que saber antes de expor
 
@@ -656,7 +655,7 @@ Esta é uma demo de portfólio, não um serviço pronto para produção. Pontos 
 
 ## Limitações conhecidas e próximos passos
 
-O que **não** está feito ou tem limite conhecido na fase 1:
+O que **não** está feito ou tem limite conhecido:
 
 - **Executores simulados.** `place_trade`, `transfer` e afins devolvem ids simulados; não há
   integração com corretora. No mock, o preço do `place_trade` vem de uma tabela fixa (PETR4 a R$ 30,00).
@@ -682,8 +681,8 @@ O que **não** está feito ou tem limite conhecido na fase 1:
 - **Agentes:** navigator, insight, predictor, risk, strategist, tax, researcher, assessor_liaison
   e executor no chat, mais o categorizer na ingestão. O monitor de carteira (alertas, não chat) está em
   [Limitações do monitor](#limitações-do-monitor-de-carteira); para os demais, ver
-  [Limitações dos agentes restantes](#limitações-dos-agentes-restantes-e-do-categorizer). Os docs [`AGENTS.md`](AGENTS.md), [`B2B.md`](B2B.md) e
-  [`DEPLOYMENT.md`](DEPLOYMENT.md) ainda descrevem a versão Python e a visão de produto.
+  [Limitações dos agentes restantes](#limitações-dos-agentes-restantes-e-do-categorizer). O [`B2B.md`](B2B.md) é a
+  visão comercial: descreve também o que ainda não existe.
 - **Conversa guardada no checkpoint.** O schema `langgraph` guarda as mensagens da conversa
   (perguntas e respostas, em texto) sem RLS (são tabelas da biblioteca), sem TTL e sem limpeza em
   cascata por cliente. O thread é `tenant:cliente:uuid`, e a API nunca expõe nem retoma thread de

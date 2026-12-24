@@ -1,38 +1,29 @@
-# Os 12 agentes do CARINA
+# Os agentes do CARINA
 
-Molde de system prompt (obrigatório): `# IDENTIDADE → # CONTEXTO → # TAREFA → # REGRA`
-(regra dura no fim). Cada agente herda `CarinaBaseAgent`, resolve modelo por papel,
-consulta o grafo do cliente e loga ações.
+O que cada agente do produto faz hoje. O fluxo (roteamento, execução em paralelo, síntese e aprovação)
+está em [ARCHITECTURE.md](ARCHITECTURE.md); os limites de cada um, em
+[DECISOES-E-GARANTIAS.md](DECISOES-E-GARANTIAS.md). Código em `apps/api/src/modules/agents`; prompts em
+`prompts.ts` (identidade, contexto, tarefa e regra). O modelo de cada papel (`conversational` ou
+`reasoning`) é configuração (`models.yaml`), nunca código.
 
-## Tier 1 — Cognitive
-| # | Agente | Papel | Função |
-|---|--------|-------|--------|
-| 1 | Navigator | conversational | Interface; classifica intent e roteia. |
-| 2 | Strategist | reasoning | Planejamento de longo prazo, Monte Carlo, goal-based. |
-| 3 | Researcher | conversational+web | Pesquisa, lê PDFs/notícias, fact-check; ingere no grafo. |
-| 4 | Assessor Liaison | conversational | Pergunta ao assessor humano, extrai e ingere conhecimento. |
+## No chat
 
-## Tier 2 — Operational (com agentic-inbox)
-| # | Agente | Papel | Função |
-|---|--------|-------|--------|
-| 5 | Monitor | conversational (Modal) | Vigilância 24/7 preço/volume/notícia; mantém FalkorDB ativo. |
-| 6 | Executor | reasoning | Prepara ações; irreversíveis SEMPRE via inbox. |
-| 7 | Sync | sem LLM (ETL) | Consolida Open Finance, deduplica, `apply_changes`. |
-| 8 | Categorizer | ML leve + LLM fallback | Categoriza transações, detecta recorrência/parcelas. |
+| Agente | Papel | O que faz | Saída |
+| --- | --- | --- | --- |
+| `navigator` | conversational | Responde perguntas gerais e escreve a síntese dos especialistas | texto |
+| `insight` | conversational | Analisa carteira e gastos | texto |
+| `researcher` | conversational | Responde pela base de conhecimento do cliente, com fontes; sem busca na web | texto |
+| `assessor_liaison` | conversational | Redige o recado para o assessor humano; não envia nada | `AssessorBrief` |
+| `predictor` | reasoning | Projeta o fluxo de caixa | `CashFlowForecast` |
+| `strategist` | reasoning | Planeja o longo prazo | `StrategyPlan` |
+| `tax` | reasoning | Analisa impostos | `TaxAdvice` |
+| `risk` | reasoning | Avalia risco e concentração | `RiskAssessment` |
+| `executor` | reasoning | Propõe uma ação; toda ação irreversível espera aprovação humana | `ActionProposal` |
 
-## Tier 3 — Analytical
-| # | Agente | Papel | Função |
-|---|--------|-------|--------|
-| 9 | Insight | conversational | Análise de portfólio/gastos, anomalias. |
-| 10 | Predictor | reasoning (Hermes `<think>`) | Projeção de fluxo de caixa 12–36m, cenários macro. |
-| 11 | Tax Optimizer | reasoning | IR em tempo real, tax loss harvesting, offshore vs BR. |
-| 12 | Rebalancer + Risk | reasoning | Drift, VaR, correlação, stress test. |
+## Sem modelo de linguagem
 
-## Orchestrator (Zeus)
-Classifica complexidade (simples/média/complexa) e coordena workflow sequencial ou
-paralelo (`asyncio.gather` p/ Insight + Risk juntos). Contingência heurística por
-keywords se o modelo de classificação falhar — nunca trava o event loop.
-
-## Saída estruturada
-Predictor (`CashFlowForecast`), Rebalancer+Risk (`RiskAssessment`) e Tax Optimizer
-(`TaxAdvice`) usam `structured_model` Pydantic → JSON aderente a schema via Hermes.
+| Peça | O que faz |
+| --- | --- |
+| Monitor | Vigia a carteira durante o pregão e gera alertas de preço (sem notícias nem volume) |
+| Sync | Grava no banco os dados que o tenant envia (API ou arquivos) |
+| Categorizer | Classifica as transações por regras fixas na ingestão |

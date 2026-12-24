@@ -1,5 +1,5 @@
 /**
- * Prompts dos agentes, portados de `legacy/python/carina/agents/` (identidade, contexto, tarefa e
+ * Prompts dos agentes, portados de `carina/agents/` (identidade, contexto, tarefa e
  * regra, em português). Mudanças em relação ao Python:
  * - FalkorDB/"grafo" viram "base de conhecimento do cliente" (o conhecimento agora é Postgres);
  * - sem menção ao modelo Hermes/`<think>`, Modal nem a ingestão direta no grafo;

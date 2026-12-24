@@ -158,7 +158,7 @@ describe("evaluate", () => {
 });
 
 /**
- * Paridade com o Python 3 (legacy/python/carina/data_engine/evaluation.py::EvalCase.grade).
+ * Paridade com o Python 3 (carina/data_engine/evaluation.py::EvalCase.grade).
  * Os resultados esperados foram gerados rodando o Python sobre estas respostas; os testes não
  * precisam do Python. O Python devolve as descrições dos fatos (`matched`, `missing`,
  * `forbidden_hits`); o TS só devolve contagens, então a paridade compara `len()` dessas listas. Flags de compliance: só os códigos (a forma da flag é coberta em

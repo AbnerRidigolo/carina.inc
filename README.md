@@ -8,8 +8,8 @@ execução acontece **no máximo uma vez** e fica cobrada e auditada. O tenant p
 **mensalidade com franquia de créditos**, excedente até um teto que ele controla e uma fatura mensal
 calculada pelo próprio CARINA ([Cobrança](#cobrança-mensalidade-créditos-e-fatura)).
 
-Este repositório é a **fase 1** da migração do CARINA de Python para TypeScript/Node.js: o núcleo
-apresentável. A versão Python continua em [`legacy/python`](legacy/python) até a fase 3.
+O CARINA nasceu em Python e foi migrado para TypeScript/Node.js. A migração terminou e a versão antiga
+foi removida; ela continua no [histórico do Git](https://github.com/AbnerRidigolo/carina.inc/tree/cb08dcd/legacy/python).
 
 **Stack:** NestJS 12 · React + Vite · PostgreSQL 17 + pgvector + Prisma 7 (isolamento por RLS) ·
 Redis (limites atômicos, Streams) · LangGraph.js / LangChain.js · Zod compartilhado entre API e web
@@ -572,7 +572,7 @@ harness sobe os dois via Testcontainers. Com serviços próprios (é o que o CI 
 `TEST_DATABASE_URL` (superusuário) e `TEST_REDIS_URL`. Os detalhes, incluindo
 `TEST_DB_ICU_LOCALE`, estão em
 [Como rodar os testes](docs/DECISOES-E-GARANTIAS.md#como-rodar-os-testes). O CI
-([`ci.yml`](.github/workflows/ci.yml)) roda `typescript`, `compose-smoke` e `legacy-python`.
+([`ci.yml`](.github/workflows/ci.yml)) roda `typescript` e `compose-smoke`.
 
 ## Limitações e segurança
 
@@ -628,7 +628,7 @@ categorizer (regras determinísticas na ingestão, sem LLM) estão feitos. O res
 base de conhecimento (sem web) e o assessor_liaison só redige (nada é enviado). O monitor de carteira também
 está feito (alerta pela API, pelo WebSocket e pelas notificações), e o `evaluation` (benchmark SEAL BR) e o `builder` (estratégias e backtest) também, só pela API. Os AOPs (procedimentos agendados) também estão feitos, só pela API (o fim de cada disparo pode ser notificado).
 
-**Fase 3 — integrações e remoção do Python:** notificações externas para o tenant: a entrega 1
+**Fase 3 — integrações e remoção do Python (concluída):** notificações externas para o tenant: a entrega 1
 (webhook assinado e e-mail SMTP, para os alertas do monitor, o fim dos AOPs e as ações executadas)
-e a entrega 2 (WhatsApp por templates da Meta) estão feitas. Falta a remoção de `legacy/python` e do job
-`legacy-python` do CI.
+e a entrega 2 (WhatsApp por templates da Meta) estão feitas, e a versão Python e o job dela
+no CI foram removidos.

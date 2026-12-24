@@ -3,7 +3,7 @@ import type { ComplianceFlag } from "@carina/shared";
 import { inspectText } from "./inspect-text.js";
 
 /**
- * Corpus de paridade com o Python 3.13 (legacy/python/carina/b2b/watchtower.py::inspect_text).
+ * Corpus de paridade com o Python 3.13 (carina/b2b/watchtower.py::inspect_text).
  * As saídas esperadas foram geradas rodando o Python sobre estas 50 strings (texto -> flags com
  * code, severity e detail); os testes não precisam do Python.
  */

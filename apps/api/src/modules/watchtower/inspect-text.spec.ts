@@ -3,7 +3,7 @@ import { inspectText } from "./inspect-text.js";
 
 const codes = (text: string): Set<string> => new Set(inspectText(text).map((f) => f.code));
 
-describe("inspectText (port de legacy/python/tests/test_b2b_watchtower.py)", () => {
+describe("inspectText (port de tests/test_b2b_watchtower.py)", () => {
   it("afirmação de certeza em projeção é violação", () => {
     const flags = inspectText("Esse fundo tem retorno garantido de 2% ao mês.");
     expect(flags).toContainEqual({

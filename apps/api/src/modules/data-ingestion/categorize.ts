@@ -26,7 +26,7 @@ interface Rule {
 }
 
 /**
- * Porta de `_RULES` (legacy/python/.../categorizer.py), na mesma ordem de categorias, com
+ * Porta de `_RULES` (carina/agents/tier2/categorizer.py), na mesma ordem de categorias, com
  * `impostos` na frente e sem o `mercado` solto (casava "Mercado Livre" e "mercado financeiro").
  */
 const RULES: readonly Rule[] = [

@@ -156,7 +156,7 @@ describe("runBacktest: determinismo", () => {
 });
 
 /**
- * Valores esperados gerados rodando o motor Python (`legacy/python/carina/builder/backtest.py`,
+ * Valores esperados gerados rodando o motor Python (`carina/builder/backtest.py`,
  * `run_backtest`) sobre estas séries fixas, com `python3 -I`. Preço em reais, barras diárias.
  */
 const PARIDADE_PYTHON = [

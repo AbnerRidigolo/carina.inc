@@ -3,7 +3,6 @@
 .github
 .claude
 .superpowers
-legacy
 docs
 **/node_modules
 **/dist

@@ -1,7 +1,7 @@
 /**
  * Backtest determinístico sobre barras diárias do mercado.
  *
- * Port de `legacy/python/carina/builder/backtest.py`: sem aleatoriedade e sem lookahead (a posição
+ * Port de `carina/builder/backtest.py`: sem aleatoriedade e sem lookahead (a posição
  * do dia `t` usa o sinal calculado com dados até `t-1`). Métricas em base 100 (equity inicial).
  *
  * Decisão deliberada: o SINAL do `sma_cross` é exato, em aritmética inteira (BigInt) sobre as

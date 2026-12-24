@@ -1,5 +1,5 @@
 /**
- * Precificação por resolução (porta de legacy/python/carina/b2b/metering.py), em decimal exato:
+ * Precificação por resolução (porta de carina/b2b/metering.py), em decimal exato:
  * nenhum valor monetário passa por `number`. Preço em BRL como string decimal de 2 casas.
  */
 import type { WorkType } from "@carina/shared";

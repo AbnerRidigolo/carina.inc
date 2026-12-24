@@ -1,0 +1,218 @@
+# CARINA — produção num servidor só. Passo a passo em docs/IMPLANTACAO.md.
+#
+#   docker compose -f docker-compose.prod.yml --env-file producao.env up -d --build --wait
+#
+# Diferenças da demo (docker-compose.yml): HTTPS pelo Caddy, só as portas 80 e 443 publicadas, sem
+# seed, e nenhum segredo ou modo com valor padrão (falta um → o compose recusa subir).
+# As garantias são fixadas por apps/api/src/core/config/compose-prod.spec.ts.
+name: carina-prod
+
+x-comum: &comum
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+
+x-api-build: &api-build
+  context: .
+  dockerfile: apps/api/Dockerfile
+  target: runtime
+
+x-migrator-env: &migrator-env
+  MIGRATION_DATABASE_URL: postgres://carina_migrator:${CARINA_MIGRATOR_PASSWORD:?defina no producao.env}@postgres:5432/carina
+
+# Ambiente da API e do worker. As chaves sem valor só entram no contêiner se estiverem definidas no
+# producao.env; ausentes, vale o padrão de apps/api/src/core/config/env.ts.
+x-runtime-env: &runtime-env
+  NODE_ENV: production
+  DATABASE_URL: postgres://carina_app:${CARINA_APP_PASSWORD:?defina no producao.env}@postgres:5432/carina
+  REDIS_URL: redis://redis:6379
+  WEB_ORIGIN: https://${CARINA_DOMAIN:?defina no producao.env}
+  LLM_MODE: ${LLM_MODE:?defina no producao.env (live ou mock)}
+  MARKET_MODE: ${MARKET_MODE:?defina no producao.env (live ou mock)}
+  NOTIFY_MODE: ${NOTIFY_MODE:?defina no producao.env (live ou mock)}
+  NOTIFICATIONS_ENCRYPTION_KEY: ${NOTIFICATIONS_ENCRYPTION_KEY:?defina no producao.env}
+  LOG_LEVEL:
+  OPENROUTER_API_KEY:
+  GROQ_API_KEY:
+  NVIDIA_API_KEY:
+  OPENROUTER_BASE_URL:
+  GROQ_BASE_URL:
+  NVIDIA_BASE_URL:
+  BRAPI_TOKEN:
+  BRAPI_BASE_URL:
+  BCB_SGS_BASE_URL:
+  MARKET_FETCH_TIMEOUT_MS:
+  MARKET_MAX_RESPONSE_BYTES:
+  MARKET_BRAPI_MAX_SYMBOLS_PER_CALL:
+  MARKET_PROVIDER_CONCURRENCY:
+  MARKET_PROVIDER_MAX_CALLS_PER_MIN:
+  MARKET_PRICE_MAX_CALLS_PER_MIN:
+  MARKET_MONITOR_MAX_CALLS_PER_MIN:
+  MARKET_QUOTE_MAX_AGE_MS:
+  MARKET_CLOSED_MAX_AGE_DAYS:
+  MONITOR_INTERVAL_MS:
+  MONITOR_MAX_SYMBOLS_PER_TICK:
+  MONITOR_MOVE_THRESHOLD_PCT:
+  AOP_TICK_MS:
+  IMPORT_PARSE_MAX_HEAP_MB:
+  EXECUTION_FEE_PCT:
+  APPROVAL_TTL_HOURS:
+  BILLING_START_MONTH:
+  INVOICE_TICK_MS:
+  WS_MAX_CONNECTION_MS:
+  API_KEY_REVALIDATE_TTL_MS:
+  NOTIFY_TICK_MS:
+  SMTP_HOST:
+  SMTP_PORT:
+  SMTP_SECURE:
+  SMTP_USER:
+  SMTP_PASSWORD:
+  SMTP_FROM:
+  WHATSAPP_TOKEN:
+  WHATSAPP_PHONE_NUMBER_ID:
+  WHATSAPP_BASE_URL:
+  WHATSAPP_TEMPLATE_PREFIX:
+  WHATSAPP_DAILY_LIMIT:
+
+services:
+  # Único serviço exposto. Obtém e renova o certificado do domínio (volume caddy_data).
+  caddy:
+    <<: *comum
+    image: caddy:2.11-alpine
+    environment:
+      CARINA_DOMAIN: ${CARINA_DOMAIN:?defina no producao.env}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [borda]
+    depends_on:
+      web:
+        condition: service_healthy
+
+  web:
+    <<: *comum
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    image: carina-web:prod
+    networks: [borda]
+    depends_on:
+      api:
+        condition: service_healthy
+
+  # O HEALTHCHECK (GET /api/ready) vem da imagem.
+  api:
+    <<: *comum
+    build: *api-build
+    image: carina-api:prod
+    command: ["node", "dist/main.js"]
+    environment:
+      <<: *runtime-env
+      WORKERS_ENABLED: "false"
+    networks: [borda, dados]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  worker:
+    <<: *comum
+    build: *api-build
+    image: carina-api:prod
+    command: ["node", "dist/main.worker.js"]
+    environment:
+      <<: *runtime-env
+      WORKERS_ENABLED: "true"
+    # Sem HTTP: o HEALTHCHECK da imagem não se aplica.
+    healthcheck:
+      disable: true
+    networks: [borda, dados]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  # Aplica as migrações a cada subida (só as que faltam) e sai.
+  migrate:
+    <<: *comum
+    restart: "no"
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+      target: migrate
+    image: carina-migrate:prod
+    environment: *migrator-env
+    networks: [dados]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Não sobe com o resto: `docker compose … run --rm admin tenant:list`.
+  admin:
+    build: *api-build
+    image: carina-api:prod
+    profiles: [admin]
+    entrypoint: ["node", "dist/admin/admin.js"]
+    command: []
+    environment: *migrator-env
+    healthcheck:
+      disable: true
+    networks: [dados]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    <<: *comum
+    image: pgvector/pgvector:pg17
+    # As senhas só valem na primeira subida (volume vazio); para trocá-las depois, veja o guia.
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina no producao.env}
+      CARINA_MIGRATOR_PASSWORD: ${CARINA_MIGRATOR_PASSWORD:?defina no producao.env}
+      CARINA_APP_PASSWORD: ${CARINA_APP_PASSWORD:?defina no producao.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./docker/postgres/init.sh:/docker-entrypoint-initdb.d/10-carina.sh:ro
+      - ./docker/postgres/roles.sql:/opt/carina/roles.sql:ro
+    networks: [dados]
+    healthcheck:
+      # Por TCP: durante a inicialização o servidor temporário só atende pelo socket local.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d carina"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    <<: *comum
+    image: redis:7-alpine
+    # Streams são estado da aplicação: AOF e nenhuma chave descartada por falta de memória.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redisdata:/data
+    networks: [dados]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+networks:
+  borda:
+  # Sem rota para a internet: só os serviços abaixo alcançam o banco e o Redis.
+  dados:
+    internal: true
+
+volumes:
+  pgdata:
+  redisdata:
+  caddy_data:
+  caddy_config:

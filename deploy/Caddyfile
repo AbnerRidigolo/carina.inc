@@ -1,0 +1,18 @@
+# HTTPS da produção (docker-compose.prod.yml). Com um domínio público o certificado é obtido e
+# renovado sozinho; com `localhost` (CI), vem da autoridade interna do Caddy.
+{
+	# O ticket do WebSocket vai na query (uso único, 30 s) e não deve ficar em log.
+	log {
+		format filter {
+			request>uri query {
+				replace ticket OCULTO
+			}
+			request>headers>Authorization delete
+		}
+	}
+}
+
+{$CARINA_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy web:5173
+}

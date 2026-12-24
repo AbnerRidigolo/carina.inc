@@ -61,11 +61,11 @@ export class NotificationEnqueuer {
 
         let clientExternalId: string | null = null;
         if (clientId !== "") {
-          const client = await tx.client.findUnique({
-            where: { id: clientId },
-            select: { externalId: true },
-          });
-          if (client === null) return { dropped: "client_not_found" };
+          // O lock faz a exclusão do cliente (`erase_client`) esperar esta gravação, ou esta esperar por
+          // ela e não achar o cliente: nenhuma entrega cita um cliente já apagado.
+          const [client] = await tx.$queryRaw<{ externalId: string }[]>`
+            SELECT external_id AS "externalId" FROM client WHERE id = ${clientId}::uuid FOR KEY SHARE`;
+          if (client === undefined) return { dropped: "client_not_found" };
           clientExternalId = client.externalId;
         }
 

@@ -434,6 +434,38 @@ técnico opcional descrito abaixo. Decisões e o motivo de cada uma:
   EXCLUSIVE` em `usage_record` até o fim da migração: nenhuma resolução é gravada nesse tempo. Em
   tabelas grandes, implante numa janela de manutenção.
 
+## Exclusão dos dados de um cliente final (LGPD)
+
+Fluxo em [ARCHITECTURE.md](ARCHITECTURE.md#21-exclusão-de-um-cliente-final-erasure); uso no
+[README](../README.md#exclusão-dos-dados-de-um-cliente-final-lgpd); desenho no
+[spec](superpowers/specs/2026-12-24-exclusao-dados-design.md).
+
+| Tema | Decisão | Motivo (e alternativa descartada) |
+| --- | --- | --- |
+| Alcance | Apaga de verdade, numa transação só | Marcar como apagado deixaria o dado no banco; em partes, uma falha deixaria a pessoa pela metade |
+| Quem pode | Chave `admin` do próprio tenant | Não tem volta; quem conversa ou aprova não deve poder |
+| Auditoria | Sai o texto (e o digest); ficam data, canal, agentes e flags, sem a pessoa | Mantém a prova de que o controle rodou. A aplicação segue sem UPDATE nem DELETE na trilha: só `erase_client` a altera, junto da exclusão |
+| Cobrança | Uso e faturas ficam, sem ligação com a pessoa | O trabalho foi feito; apagar mudaria a fatura |
+| Ação em execução | 409 `client_busy` | O desfecho de uma ordem não pode se perder no meio |
+| Prova | `client_erasure` com ids, chave e data | Mostra que foi feito sem guardar quem era, e permite refazer após restaurar um backup |
+| Restauração | As exclusões são refeitas na cópia antes da troca | Um backup antigo traria a pessoa de volta; se refazer falhar, o banco atual continua em uso |
+
+### Limitações da exclusão
+
+- **Backups** guardam os dados até vencerem (14 dias por padrão). Cópias fora do servidor e bancos
+  `carina_antes_<data>` precisam ser apagados pelo operador.
+- **Restaurar em outro servidor** não refaz as exclusões, que estavam no banco perdido: repita as feitas
+  depois da cópia.
+- **O que já saiu** para o provedor de IA, webhook, e-mail ou WhatsApp não volta.
+- **Texto livre** que cite a pessoa sem ligação com ela (nome de um AOP, conversa de outro cliente) não é
+  achado.
+- **Redis:** os streams guardam o id interno, que não aponta mais para ninguém, e o ativo dos alertas.
+- **Logs** já gravados guardam o mesmo id interno até girarem.
+- **O código pode voltar:** um chat ou uma importação posterior com ele cria um cliente novo, vazio.
+- **Guarda legal** (CVM, fiscal) é do tenant, que deve exportar o que precisar antes. Confirme os prazos
+  com um advogado.
+- Só pela API, sem tela.
+
 ## Garantias provadas por testes
 
 Cada linha cita o arquivo e o teste que a prova. Os testes de integração e E2E rodam contra
@@ -552,6 +584,10 @@ Postgres e Redis reais (no CI, `pgvector/pgvector:pg17` e `redis:7-alpine`), con
 | **Mensalidade: retomada concorrente com falha transitória na reserva**: duas retomadas, a vencedora falha ao reservar créditos e desfaz a cerca → nenhuma grava `skipped`, o thread segue esperando e a próxima retomada executa uma vez; um thread já terminado `skipped` sem execução vira `needs_review` depois da carência | [`orchestrator.int.spec.ts`](../apps/api/test/orchestrator/orchestrator.int.spec.ts) ("retomadas concorrentes e a reserva do vencedor falha…", "thread já fechado como skipped…"); [`graph.spec.ts`](../apps/api/src/modules/orchestrator/graph.spec.ts) |
 | **Mensalidade: `credits` sem DEFAULT**: depois da 0016, INSERT em `usage_record` sem `credits` → 23502 | [`subscription.int.spec.ts`](../apps/api/test/billing/subscription.int.spec.ts) ("0016: usage_record.credits sem DEFAULT…") |
 | **Tenant de demo é `profissional`** com o teto padrão, e a chave app não muda o teto (403) | [`seed.int.spec.ts`](../apps/api/test/seed/seed.int.spec.ts) ("tenant de demo é profissional com o teto padrão do plano…", "demo é profissional: GET /api/billing/plan com a chave app devolve os valores do plano", "a chave app não tem admin: não muda o teto de excedente (403)") |
+| **Exclusão: nada sobra**: com uma linha em cada tabela que cita o cliente, nem o código nem o id aparecem depois em tabela alguma, só em `client_erasure`; uma tabela nova com `client_id` quebra a guarda | [`erasure.e2e.spec.ts`](../apps/api/test/erasure/erasure.e2e.spec.ts) ("guarda do catálogo…", "não sobra o externalId nem o uuid…") |
+| **Exclusão: só a pessoa certa**: vizinho e homônimo de outro tenant intactos; sem `admin` → 403; cliente de outro tenant → 404 igual ao inexistente; a fatura não muda | [`erasure.e2e.spec.ts`](../apps/api/test/erasure/erasure.e2e.spec.ts) ("não toca nos outros clientes…", "sem escopo admin…", "a fatura do mês não muda…") |
+| **Exclusão: concorrência**: ação em execução → 409 sem apagar nada; gravação concorrente falha pela FK; conversa gravada depois é varrida | [`erasure.e2e.spec.ts`](../apps/api/test/erasure/erasure.e2e.spec.ts) ("com uma ação em execução…", "gravação concorrente…", "a varredura apaga…") |
+| **Exclusão: não volta com o backup** | job `compose-prod` do [CI](../.github/workflows/ci.yml): apaga depois da cópia, restaura e confere |
 | **Chave de demo tem `aops:manage`** e o seed reescopa chave existente | [`seed.int.spec.ts`](../apps/api/test/seed/seed.int.spec.ts) ("chave de demo tem aops:manage", "rodar o seed de novo reescopa uma chave existente (banco semeado antes ganha market:read, eval:run, builder:run e aops:manage)") |
 
 ## Como rodar os testes
@@ -692,11 +728,9 @@ O que **não** está feito ou tem limite conhecido:
   [Limitações dos agentes restantes](#limitações-dos-agentes-restantes-e-do-categorizer). O [`B2B.md`](B2B.md) é a
   visão comercial: descreve também o que ainda não existe.
 - **Conversa guardada no checkpoint.** O schema `langgraph` guarda as mensagens da conversa
-  (perguntas e respostas, em texto) sem RLS (são tabelas da biblioteca), sem TTL e sem limpeza em
-  cascata por cliente. O thread é `tenant:cliente:uuid`, e a API nunca expõe nem retoma thread de
+  (perguntas e respostas, em texto) sem RLS (são tabelas da biblioteca) e sem TTL: só saem com a
+  [exclusão do cliente](#exclusão-dos-dados-de-um-cliente-final-lgpd). O thread é `tenant:cliente:uuid`, e a API nunca expõe nem retoma thread de
   outro tenant, mas os dados ficam lá.
-- **Sem caminho de eliminação (LGPD).** Não há rota nem rotina para apagar os dados de um cliente
-  final (posições, transações, conhecimento, checkpoints). A auditoria é append-only por desenho.
 - **Mascaramento de PII por padrões.** A pergunta auditada tem CPF, CNPJ, e-mail, telefone e
   cartão mascarados; nomes, endereços e PII em formato livre continuam passando. No modo live, o
   contexto do cliente vai ao provedor de LLM (ver [Segurança](#segurança-o-que-saber-antes-de-expor)).
@@ -717,18 +751,17 @@ O que **não** está feito ou tem limite conhecido:
 
 Próximos passos de engenharia, em ordem de prioridade:
 
-1. Eliminação dos dados de um cliente final (LGPD).
-2. `MAXLEN`/trim dos streams e offset inicial dos consumer groups.
-3. Nomes de consumer estáveis por réplica, ou `XGROUP DELCONSUMER` dos ociosos (hoje cada
+1. `MAXLEN`/trim dos streams e offset inicial dos consumer groups.
+2. Nomes de consumer estáveis por réplica, ou `XGROUP DELCONSUMER` dos ociosos (hoje cada
    processo cria um nome novo).
-4. Mapear erros do Prisma/Postgres (42501, P2002, classe 22) para Problem Details específicos, em
+3. Mapear erros do Prisma/Postgres (42501, P2002, classe 22) para Problem Details específicos, em
    vez de 500 genérico.
-5. Limite para a criação de `client`: hoje cada `clientId` novo num ticket ou chat cria um cliente.
-6. `MODELS_CONFIG_PATH` dentro do `EnvSchema` (hoje é lida fora da validação).
-7. Reconciliação: trocar as políticas SELECT da migração 0004 (por `current_user`/`session_user`)
+4. Limite para a criação de `client`: hoje cada `clientId` novo num ticket ou chat cria um cliente.
+5. `MODELS_CONFIG_PATH` dentro do `EnvSchema` (hoje é lida fora da validação).
+6. Reconciliação: trocar as políticas SELECT da migração 0004 (por `current_user`/`session_user`)
    por um papel dedicado `carina_reconciler`, ou cobri-las com um teste de catálogo.
-8. Remover código morto restante: `ExecutorAgent.request`, `INSTITUTIONS`,
+7. Remover código morto restante: `ExecutorAgent.request`, `INSTITUTIONS`,
    `MODEL_FACTORY_OPTIONS`.
-9. Alinhar a classe de erro do modo mock (`ValidationError`) com a do live
+8. Alinhar a classe de erro do modo mock (`ValidationError`) com a do live
    (`AllProvidersFailedError`) para saída fora do schema.
 

@@ -5,6 +5,7 @@ import { RedisModule } from "./core/redis/redis.module.js";
 import { AopsCoreModule } from "./modules/aops/aops-core.module.js";
 import { BillingCoreModule } from "./modules/billing/billing-core.module.js";
 import { DataIngestionCoreModule } from "./modules/data-ingestion/data-ingestion-core.module.js";
+import { ErasureCoreModule } from "./modules/erasure/erasure-core.module.js";
 import { ImportsCoreModule } from "./modules/imports/imports-core.module.js";
 import { InboxCoreModule } from "./modules/inbox/inbox-core.module.js";
 import { MarketCoreModule } from "./modules/market/market-core.module.js";
@@ -22,6 +23,8 @@ import { OrchestratorModule } from "./modules/orchestrator/orchestrator.module.j
  * - InboxCoreModule → ReconciliationJob (timer; um lock Redis global por tick evita ticks simultâneos);
  * - ImportsCoreModule → ImportWorker (grupo `imports` do stream `jobs`) e ImportCleanupJob (timer
  *   de 5 min com lock global `imports:cleanup`);
+ * - ErasureCoreModule → ErasureSweepJob (timer de 10 min com lock global `erasure:sweep`: conversas
+ *   gravadas depois da exclusão de um cliente);
  * - MonitorCoreModule → MonitorJob (timer de MONITOR_INTERVAL_MS, só no pregão, com lock global
  *   `monitor:tick`; grava portfolio_alert e publica `monitor.alert` em `inbox.events` e em
  *   `notifications`);
@@ -40,6 +43,7 @@ import { OrchestratorModule } from "./modules/orchestrator/orchestrator.module.j
     AopsCoreModule,
     BillingCoreModule,
     DataIngestionCoreModule,
+    ErasureCoreModule,
     ImportsCoreModule,
     InboxCoreModule,
     MarketCoreModule,

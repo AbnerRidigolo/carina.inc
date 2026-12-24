@@ -78,6 +78,9 @@ export const REDIS_DBS = {
  *   próprios tenants e sobe sem workers.
  * - billing/subscription.e2e.spec.ts divide com billing/billing.e2e.spec.ts pelo mesmo motivo; só
  *   usa as chaves de limite dos próprios tenants e sobe sem workers.
+ * - erasure/erasure.e2e.spec.ts divide com routes/route-scopes.e2e.spec.ts pelo mesmo motivo das
+ *   notificações; sobe sem workers e só usa o lock `erasure:sweep` (na volta chamada pelo teste) e as
+ *   chaves de limite dos próprios tenants.
  */
 export const SHARED_REDIS_DBS = {
   int: {
@@ -88,6 +91,7 @@ export const SHARED_REDIS_DBS = {
   },
   e2e: {
     "notifications/notifications.e2e.spec.ts": "routes/route-scopes.e2e.spec.ts",
+    "erasure/erasure.e2e.spec.ts": "routes/route-scopes.e2e.spec.ts",
     "billing/credits.e2e.spec.ts": "billing/billing.e2e.spec.ts",
     "billing/subscription.e2e.spec.ts": "billing/billing.e2e.spec.ts",
   },

@@ -13,7 +13,7 @@ antiga foi removida e está no [histórico do Git](https://github.com/AbnerRidig
 | Processo | Entrada | O que roda |
 | --- | --- | --- |
 | `api` | `apps/api/src/main.ts` → `createApiApp()` | REST (`/api/*`), WebSocket do chat (`/ws/chat`, mesma porta), `InboxBroadcast`. Com `WORKERS_ENABLED !== "false"`, também os workers (útil em desenvolvimento, um processo só) |
-| `worker` | `apps/api/src/main.worker.ts` → `createWorkerContext()` | `SyncWorker` (grupo `sync` em `jobs`), `ResumeWorker` (grupo `resumers` em `jobs`), `ImportWorker` (grupo `imports` em `jobs`), `ReconciliationJob` (timer de 60 s com lock Redis), `ImportCleanupJob` (timer de 5 min com lock Redis) e `MonitorJob` (timer de 10 min, só no pregão, com lock Redis; ver [§15](#15-monitor-de-carteira-monitor)) e `AopJob` (agenda a cada `AOP_TICK_MS` com lock Redis e consumidor do grupo `aops` em `jobs`; ver [§18](#18-procedimentos-agendados-aops)) e `NotificationJob` (envio a cada `NOTIFY_TICK_MS` com lock Redis e consumidor do grupo `notify` em `notifications`; ver [§19](#19-notificações-ao-tenant-notifications)). Força `WORKERS_ENABLED=true` e não abre porta |
+| `worker` | `apps/api/src/main.worker.ts` → `createWorkerContext()` | `SyncWorker` (grupo `sync` em `jobs`), `ResumeWorker` (grupo `resumers` em `jobs`), `ImportWorker` (grupo `imports` em `jobs`), `ReconciliationJob` (timer de 60 s com lock Redis), `ImportCleanupJob` (timer de 5 min com lock Redis), `ErasureSweepJob` (timer de 10 min com lock Redis; ver [§21](#21-exclusão-de-um-cliente-final-erasure)) e `MonitorJob` (timer de 10 min, só no pregão, com lock Redis; ver [§15](#15-monitor-de-carteira-monitor)) e `AopJob` (agenda a cada `AOP_TICK_MS` com lock Redis e consumidor do grupo `aops` em `jobs`; ver [§18](#18-procedimentos-agendados-aops)) e `NotificationJob` (envio a cada `NOTIFY_TICK_MS` com lock Redis e consumidor do grupo `notify` em `notifications`; ver [§19](#19-notificações-ao-tenant-notifications)). Força `WORKERS_ENABLED=true` e não abre porta |
 | `migrate` | `prisma migrate deploy` (imagem `migrate`) | Migrações 0001–0009, escritas à mão, como `carina_migrator`. Roda uma vez |
 | `seed` | `node dist/seed/seed.js` | Tenant `demo` (id fixo), duas chaves e três clientes sintéticos já sincronizados. Idempotente |
 | `admin` | `node dist/admin/admin.js` (só no `docker-compose.prod.yml`) | Comandos do operador: criar, suspender e reativar tenants; criar, listar e revogar chaves. Como `carina_migrator`; roda e sai |
@@ -64,6 +64,7 @@ apps/api/src/modules
   chat            POST /chat, ticket do WS, ChatGateway, InboxBroadcast
   data-ingestion  API de ingestão em lote, gerador sintético, categorizer, SyncWorker
   imports         upload de OFX/CSV/XLSX B3, parsers, ImportWorker e ImportCleanupJob
+  erasure         DELETE /clients/:clientId (LGPD) e ErasureSweepJob
   market          cotações, histórico e indicadores macro (brapi.dev + BCB SGS ou mock), cache no
                   Redis, rotas `/api/market/*` e `MarketService.priceFor` (preço de servidor)
   evaluation      benchmark SEAL BR: dataset estático, correção determinística e rotas
@@ -113,11 +114,12 @@ runtime: `NOSUPERUSER NOBYPASSRLS`, sem acesso a `api_key`.
 
 | Tabelas | Política |
 | --- | --- |
-| `usage_record`, `audit_event` | `tenant_id = app.tenant_id`; `carina_app` só tem `SELECT, INSERT` (append-only) |
+| `usage_record`, `audit_event` | `tenant_id = app.tenant_id`; `carina_app` só tem `SELECT, INSERT` (append-only; o texto da auditoria só sai por `erase_client`, junto do cliente) |
 | `client`, `approval_request`, `executed_action`, `position`, `transaction`, `import_job`, `import_file`, `portfolio_alert` | tenant igual; se `app.client_id` estiver fixado, o cliente também |
 | `kg_document`, `kg_chunk`, `kg_entity`, `kg_relation`, `kg_mention` | **tenant E cliente obrigatórios**: sem `app.client_id`, nenhuma linha |
 | `tenant` | leitura só do próprio tenant; a única escrita do `carina_app` é `set_overage_cap` (SECURITY DEFINER, só o teto do tenant fixado) |
 | `invoice` | `tenant_id = app.tenant_id`; `carina_app` só tem `SELECT, INSERT` (fatura fechada imutável) |
+| `client_erasure` | `tenant_id = app.tenant_id`; `carina_app` só tem `SELECT` (grava só `erase_client`) |
 | `billing_config` | uma linha (`start_month`), leitura aberta; `carina_app` só tem `SELECT` |
 | `api_key` | sem acesso para `carina_app`; só via `resolve_api_key` / `resolve_api_key_by_id` |
 | schema `langgraph` | tabelas do checkpointer, sem RLS; o `thread_id` é `tenant:cliente:uuid`. O chat só usa threads do cliente do contexto (`assertThreadInContext`). O `ResumeWorker` lê o checkpoint pelos ids do evento, depois de conferir que tenant e cliente do evento batem com o prefixo do thread; a decisão de executar vem da `approval_request`, lida sob RLS no nó `approval` |
@@ -847,3 +849,25 @@ InvoiceJob a cada INVOICE_TICK_MS → lock billing:invoice-tick → billing_tena
   por quantidade só existe se ele for maior que 0.
 - **Limitações.** Sem cobrança efetiva (boleto, Pix, cartão, nota fiscal), sem troca de plano pelo
   tenant, sem pró-rata, sem tela na web e sem cobrança do monitor por cliente.
+
+## 21. Exclusão de um cliente final (`erasure`)
+
+`DELETE /api/clients/:clientId` (escopo `admin`) chama `erase_client` (SECURITY DEFINER, migração 0018),
+que faz tudo numa transação, sob o `app.tenant_id` da requisição:
+
+1. trava a linha de `client` (`FOR UPDATE`): toda gravação nova que a referencie espera, e depois falha
+   pela FK;
+2. com `executed_action` em `started`, para e devolve `executing` (409 `client_busy`);
+3. troca `audit_event.query` por `[eliminado]` e zera o digest; apaga as entregas que citam o código; tira o
+   código de `aop.client_ids`, ou apaga o AOP que só tinha essa pessoa;
+4. apaga as conversas em `langgraph.*` pelo prefixo `tenant:cliente:` do `thread_id` (índice próprio);
+5. apaga `client`: a cascata leva o resto, e `usage_record`/`audit_event` ficam com `client_id` nulo;
+6. grava `client_erasure` (só ids e data).
+
+**Gravação tardia.** Só os checkpoints não têm FK. O `ErasureSweepJob` chama `sweep_erased_threads` a cada
+10 min para os excluídos nos últimos 7 dias. O `NotificationEnqueuer` lê o cliente com `FOR KEY SHARE`,
+para nenhuma entrega nascer com o código de alguém já apagado.
+
+**Restauração.** O `deploy/restaurar.sh` migra a cópia e, com a lista de `client_erasure` do banco em uso,
+chama `erase_client` com `p_replay` antes de trocar os bancos. Nesse modo uma execução `started` não
+impede (é um resto do passado) e o registro é gravado mesmo sem o cliente na cópia.

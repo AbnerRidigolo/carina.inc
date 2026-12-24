@@ -60,6 +60,7 @@ model Tenant {
 
   apiKeys     ApiKey[]
   clients     Client[]
+  erasures    ClientErasure[]
   usage       UsageRecord[]
   auditEvents AuditEvent[]
   strategies  Strategy[]
@@ -118,6 +119,21 @@ model Client {
   /// alvo das FKs compostas (tenant_id, client_id)
   @@unique([tenantId, id])
   @@map("client")
+}
+
+/// Prova da exclusão (LGPD): só ids e a data; gravada por erase_client (0018)
+model ClientErasure {
+  tenantId         String   @map("tenant_id") @db.Uuid
+  /// uuid que o cliente tinha; sem FK, porque ele deixa de existir
+  clientId         String   @map("client_id") @db.Uuid
+  requestedByKeyId String?  @map("requested_by_key_id") @db.Uuid
+  erasedAt         DateTime @default(now()) @map("erased_at") @db.Timestamptz(6)
+
+  tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+
+  @@id([tenantId, clientId])
+  @@index([erasedAt])
+  @@map("client_erasure")
 }
 
 // ─── Inbox de aprovações ────────────────────────────────────────────────────

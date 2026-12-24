@@ -440,22 +440,6 @@ curl -s -X PATCH localhost:3000/api/billing/overage-cap -H "$ADMIN" \
   [ARQUITETURA](docs/ARCHITECTURE.md#20-mensalidade-créditos-e-fatura-billing) e
   [decisões](docs/DECISOES-E-GARANTIAS.md#mensalidade-com-franquia-de-créditos-e-excedente).
 
-## Exclusão dos dados de um cliente final (LGPD)
-
-```bash
-curl -X DELETE https://SEU_DOMINIO/api/clients/CODIGO_DO_CLIENTE -H "Authorization: Bearer CHAVE_ADMIN"
-```
-
-Exige uma chave com o escopo `admin` e **não tem volta**. Apaga carteira, transações, importações,
-conversas, conhecimento, aprovações, execuções e alertas da pessoa, e tira o código dela dos AOPs e das
-notificações guardadas. Na auditoria, o texto some e ficam a data, os agentes e os alertas de compliance,
-sem ligação com a pessoa. A fatura não muda. A resposta traz o id interno e a data, que o CARINA guarda
-como prova.
-
-Com uma ação da pessoa em execução, a resposta é 409 `client_busy`: tente de novo em instantes. Exporte
-antes o que a lei mandar guardar. Backups e dados já enviados a terceiros ficam de fora: veja as
-[limitações](docs/DECISOES-E-GARANTIAS.md#limitações-da-exclusão).
-
 ## Arquitetura
 
 ```mermaid
@@ -569,9 +553,6 @@ e `redis:7-alpine`), conectados como `carina_app`, que é `NOSUPERUSER NOBYPASSR
   [`credits.e2e.spec.ts`](apps/api/test/billing/credits.e2e.spec.ts),
   [`invoice.int.spec.ts`](apps/api/test/billing/invoice.int.spec.ts),
   [`subscription.e2e.spec.ts`](apps/api/test/billing/subscription.e2e.spec.ts).
-- **Exclusão de cliente**: nem o código nem o id da pessoa sobram em tabela alguma, o vizinho e o
-  homônimo de outro tenant ficam intactos e a fatura não muda:
-  [`erasure.e2e.spec.ts`](apps/api/test/erasure/erasure.e2e.spec.ts).
 - **Fluxo completo** pela fiação de produção:
   [`full-flow.e2e.spec.ts`](apps/api/test/flow/full-flow.e2e.spec.ts).
 
@@ -621,7 +602,7 @@ limite conhecido:
   orçamento de 30 chamadas por minuto (rotas e preço, separados) protege, mas não confere, a cota
   mensal do token. Ver [Limitações conhecidas](docs/DECISOES-E-GARANTIAS.md#limitações-conhecidas-e-próximos-passos).
 - **PII vai ao provedor de LLM no modo live**, e as conversas ficam nos checkpoints do LangGraph
-  sem RLS e sem TTL (saem só com a [exclusão do cliente](#exclusão-dos-dados-de-um-cliente-final-lgpd)). A auditoria guarda a pergunta mascarada
+  sem RLS, sem TTL e sem caminho de eliminação (LGPD). A auditoria guarda a pergunta mascarada
   por padrões e a resposta só como digest.
 - **Benchmark SEAL BR sem LLM-judge, sem histórico e sem tela.** A correção só confere a presença
   de fatos (uma resposta certa com outras palavras reprova); as submissões não são guardadas; o

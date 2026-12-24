@@ -235,7 +235,6 @@ describe("migrações: papéis, grants e RLS (conectado como carina_app)", () =>
       "audit_event",
       "billing_config",
       "client",
-      "client_erasure",
       "executed_action",
       "import_file",
       "import_job",
@@ -282,7 +281,6 @@ describe("migrações: papéis, grants e RLS (conectado como carina_app)", () =>
       "active_tenant_ids",
       "aop_tenant_ids",
       "billing_tenants_to_close",
-      "erase_client",
       "import_cleanup_tenant_ids",
       "monitor_tenant_ids",
       "notification_due_tenant_ids",
@@ -290,7 +288,6 @@ describe("migrações: papéis, grants e RLS (conectado como carina_app)", () =>
       "resolve_api_key",
       "resolve_api_key_by_id",
       "set_overage_cap",
-      "sweep_erased_threads",
     ]);
     for (const f of fns) {
       expect({ ...f, name: f.name }).toEqual({

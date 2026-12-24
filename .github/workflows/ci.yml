@@ -194,7 +194,7 @@ jobs:
           status() { curl -sk -o /dev/null -w '%{http_code}' "https://localhost/api/market/quotes?symbols=PETR4" \
             -H "Authorization: Bearer $1"; }
           tenant="$(admin tenant:create --name 'Assessoria CI' --plan essencial | jq -er .id)"
-          criada="$(admin key:create --tenant "$tenant" --label app --scopes chat,market:read,admin)"
+          criada="$(admin key:create --tenant "$tenant" --label app --scopes chat,market:read)"
           key="$(jq -er .key <<<"$criada")"
           echo "::add-mask::$key"
           test "$(status "$key")" = 200
@@ -204,17 +204,11 @@ jobs:
             -d '{"clientId":"cliente-ci","message":"Como está minha carteira?"}' \
             | jq -e '.status == "completed"'
           copia="$(deploy/backup.sh)"
-          clientes() { curl -fsSk https://localhost/api/clients -H "Authorization: Bearer $key"; }
-          clientes | jq -e 'tostring | contains("cliente-ci")'
-          curl -fsSk -X DELETE https://localhost/api/clients/cliente-ci -H "Authorization: Bearer $key" \
-            | jq -e .erasedAt
           admin key:revoke "$(jq -r .id <<<"$criada")" >/dev/null
           test "$(status "$key")" = 401
           # Restaurar devolve o estado do momento da cópia: a chave volta a valer.
           deploy/restaurar.sh "$copia" --confirmo
           test "$(status "$key")" = 200
-          # O cliente apagado depois da cópia não volta com ela.
-          clientes | jq -e 'tostring | contains("cliente-ci") | not'
           admin tenant:suspend "$tenant" >/dev/null
           test "$(status "$key")" = 401
           test "$(docker compose ps --status running --format '{{.Service}}' | sort | xargs)" \

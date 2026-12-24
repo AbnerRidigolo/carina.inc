@@ -3,7 +3,6 @@
 #
 # A cópia é restaurada num banco NOVO; só depois de dar certo os nomes são trocados. O banco que estava
 # em uso não é apagado: fica como carina_antes_<data>. Se algo falhar, o serviço volta com ele.
-# Os clientes finais apagados (LGPD) depois da cópia são apagados de novo nela, antes da troca.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -45,32 +44,6 @@ psql -d postgres -c 'CREATE DATABASE carina_restauracao OWNER carina_migrator TE
   pg_restore -U postgres -d carina_restauracao --exit-on-error <"$arquivo"
 # Uma cópia sem o histórico de migrações não é do CARINA.
 psql -d carina_restauracao -c 'SELECT count(*) FROM _prisma_migrations' >/dev/null
-# As migrações que faltarem na cópia (o endereço do banco novo sai do que o serviço já recebe).
-# shellcheck disable=SC2016
-"${compose[@]}" run --rm -T migrate sh -c 'MIGRATION_DATABASE_URL="${MIGRATION_DATABASE_URL%/*}/carina_restauracao" \
-  exec node_modules/.bin/prisma migrate deploy' </dev/null
-
-# O banco em uso sabe quem foi apagado depois da cópia; sem refazer, os dados dessas pessoas voltariam.
-if [ "$(psql -d carina -c "SELECT to_regclass('public.client_erasure') IS NOT NULL")" = t ]; then
-  if [ "$(psql -d carina_restauracao -c "SELECT to_regclass('public.client_erasure') IS NOT NULL")" != t ] &&
-    [ "$(psql -d carina -c 'SELECT EXISTS (SELECT FROM client_erasure)')" = t ]; then
-    echo "Esta versão do CARINA não sabe refazer as exclusões de clientes já feitas. Use uma mais nova." >&2
-    exit 1
-  fi
-  exclusoes="$(psql -d carina <<'SQL'
-SELECT format(
-  'SELECT set_config(''app.tenant_id'', %1$L, true);'
-  ' SELECT erase_client(%2$L, %3$L, true) FROM tenant WHERE id = %1$L;'
-  ' UPDATE client_erasure SET erased_at = %4$L WHERE tenant_id = %1$L AND client_id = %2$L;',
-  tenant_id, client_id, requested_by_key_id, erased_at)
-  FROM client_erasure ORDER BY erased_at
-SQL
-)"
-  if [ -n "$exclusoes" ]; then
-    printf 'BEGIN;\n%s\nCOMMIT;\n' "$exclusoes" | psql -d carina_restauracao >/dev/null
-    echo "Exclusões de clientes refeitas na cópia: $(wc -l <<<"$exclusoes")."
-  fi
-fi
 
 # Troca numa transação só: ou os dois nomes mudam, ou nenhum.
 psql -d postgres <<SQL
@@ -83,5 +56,5 @@ COMMIT;
 SQL
 echo "Banco restaurado. O anterior ficou guardado como $antes."
 parado=""
-# Religa tudo.
+# Aplica as migrações que faltarem na cópia e religa tudo.
 "${compose[@]}" up -d --wait

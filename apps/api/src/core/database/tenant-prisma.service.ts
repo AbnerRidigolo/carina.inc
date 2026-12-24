@@ -109,16 +109,6 @@ export class TenantPrismaService {
   }
 
   /**
-   * Apaga as conversas (checkpoints) dos clientes excluídos desde `since`, de todos os tenants
-   * (`sweep_erased_threads()`, SECURITY DEFINER, migrations/0018). Devolve só a contagem de linhas.
-   */
-  async sweepErasedThreads(since: Date): Promise<number> {
-    const [row] = await this.base.$queryRaw<{ n: bigint }[]>`
-      SELECT sweep_erased_threads(${since.toISOString()}::timestamptz) AS n`;
-    return Number(row?.n ?? 0n);
-  }
-
-  /**
    * Ids dos tenants com importação a limpar (`import_cleanup_tenant_ids()`, SECURITY DEFINER,
    * migrations/0008): import_file criado antes de `filesBefore` ou import_job em `parsing` sem
    * progresso desde antes de `stuckBefore`. Mesmo desenho de `activeTenantIds`: só ids, e cada

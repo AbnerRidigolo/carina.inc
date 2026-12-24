@@ -62,11 +62,6 @@ export class ApprovalConflictError extends DomainError {
   readonly code = "approval_conflict";
   readonly status = 409;
 }
-/** Exclusão pedida com uma ação do cliente em execução (o desfecho dela precisa ser gravado antes). */
-export class ClientBusyError extends DomainError {
-  readonly code = "client_busy";
-  readonly status = 409;
-}
 /** Outro turno de chat está em andamento no mesmo thread (os turnos de um thread são em série). */
 export class ThreadBusyError extends DomainError {
   readonly code = "thread_busy";

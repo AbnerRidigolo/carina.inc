@@ -80,7 +80,7 @@ O cliente entra com ele no endereço do site ou o usa na API (`Authorization: Be
 | `data:write` | enviar dados e importar arquivos |
 | `market:read` | consultar cotações e indicadores |
 | `builder:run`, `eval:run`, `aops:manage`, `notifications:manage` | estratégias, avaliação, rotinas agendadas e notificações |
-| `admin` | administração do próprio tenant, como o teto de excedente e a exclusão de clientes finais |
+| `admin` | administração do próprio tenant, como o teto de excedente |
 
 Os outros comandos:
 
@@ -109,18 +109,6 @@ Aplique com `docker compose up -d --wait`. Para testar as cotações reais:
 ```bash
 docker compose run --rm api node dist/modules/market/smoke.js
 ```
-
-### Pedido de exclusão (LGPD)
-
-Quando um investidor pede para sair, a empresa cliente chama, com uma chave `admin` dela:
-
-```bash
-curl -X DELETE https://SEU_DOMINIO/api/clients/CODIGO_DO_CLIENTE -H "Authorization: Bearer CHAVE_ADMIN"
-```
-
-Não tem volta. Os backups ainda guardam os dados até vencerem (14 dias por padrão); apague também as cópias
-de fora do servidor. O que fica de fora está nas
-[limitações](DECISOES-E-GARANTIAS.md#limitações-da-exclusão).
 
 ## 5. Backup
 
@@ -153,16 +141,11 @@ atual se tudo der certo; se falhar, o serviço volta como estava. O banco substi
 docker compose exec postgres dropdb -U postgres carina_antes_AAAAMMDDHHMMSS
 ```
 
-Ele guarda também os dados dos clientes finais apagados desde então: não o deixe para trás.
-
-Os clientes finais apagados depois da cópia são apagados de novo nela, antes de ela entrar em uso.
-
-Tudo o mais que aconteceu depois da cópia se perde. Uma ação executada depois dela pode voltar como
+Tudo o que aconteceu depois da cópia se perde. Uma ação executada depois dela pode voltar como
 pendente: confira a lista de aprovações antes de liberar o uso.
 
 **Em outro servidor:** clone o projeto, coloque o `producao.env` original e os dois arquivos do backup,
-e rode o `restaurar.sh`. Aqui as exclusões feitas depois da cópia **não** são refeitas: peça aos clientes a
-lista e repita. **Ensaie isso uma vez antes de ter clientes.**
+e rode o `restaurar.sh`. **Ensaie isso uma vez antes de ter clientes.**
 
 ## 6. Atualizar
 
@@ -206,6 +189,8 @@ ela, restaure o backup feito antes da atualização, já na versão antiga.
 
 ## O que ainda falta
 
+- **Apagar os dados de um cliente final (LGPD):** não há rota nem rotina. Resolva antes de receber dados
+  reais.
 - **Ordens:** a execução na corretora é simulada.
 - **Pagamento:** a fatura é calculada, mas não cobrada.
 - **Um servidor só:** se ele cair, o serviço para. Não houve teste de carga.

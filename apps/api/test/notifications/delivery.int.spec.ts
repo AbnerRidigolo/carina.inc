@@ -29,7 +29,7 @@ import {
 } from "../../src/modules/notifications/notifications.repository.js";
 import { createSecretBox } from "../../src/modules/notifications/secret-box.js";
 import { alertPayload } from "../fixtures/notifications/payloads.js";
-import { appUrl, migratorSql, must, withPgClient } from "../setup/db.js";
+import { appUrl, migratorSql, must } from "../setup/db.js";
 
 const box = createSecretBox(DEV_NOTIFICATIONS_KEY);
 const SECRET = "whsec_segredo_do_teste";
@@ -293,27 +293,6 @@ describe("Notificações: enfileiramento pelo stream e envio no worker", () => {
 
       expect(await deliveriesOf(t)).toEqual([]);
       expect(logged.length).toBeGreaterThanOrEqual(3);
-    });
-
-    it("cliente sendo apagado ao mesmo tempo → espera a exclusão e não enfileira nada", async () => {
-      const t = await tenant();
-      const c = await client(t, "cli-saindo");
-      await destination(t, webhook());
-      await withPgClient(appUrl(), async (db) => {
-        await db.query("BEGIN");
-        await db.query("SELECT set_config('app.tenant_id', $1, true)", [t]);
-        await db.query("SELECT erase_client($1)", [c]);
-        const handled = enqueuer.handle(alertEvent(t, c));
-        // Com a exclusão ainda aberta, a notificação espera em vez de ler o código do cliente.
-        const first = await Promise.race([
-          handled.then(() => "enfileirou"),
-          new Promise((resolve) => setTimeout(() => resolve("esperando"), 300)),
-        ]);
-        expect(first).toBe("esperando");
-        await db.query("COMMIT");
-        await handled;
-      });
-      expect(await deliveriesOf(t)).toEqual([]);
     });
 
     it("aop.finished vai com clientExternalId nulo; action.executed com o externalId", async () => {
